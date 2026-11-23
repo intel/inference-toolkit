@@ -69,6 +69,7 @@ Edit the YAML under `env/<name>/` and re-run `install inference`.
 | [Model catalog](configuration/catalog.md) | The `models.yaml` catalog: every field, and auto-deploy at install time |
 | [Runtimes](configuration/runtimes.md) | Intel® Inference Microservices, vLLM (CPU, NVIDIA and Intel® Arc™ GPUs) and OpenVINO: versions, images and per-workload defaults |
 | [Configuration](configuration/configuration.md) | Every option in `config.yaml`, plus the `MM_*` environment variables |
+| [KV-cache offload](configuration/kv-offload.md) | KVShrink on NVIDIA GPUs: KV cache spilled to a DDR pool, local or on a pool node over RDMA |
 | [Guardrails](configuration/guardrails.md) | Content-safety screening of LiteLLM requests with a guard model (Qwen3Guard) |
 | [Hybrid router](configuration/hybrid-router.md) | Complexity-tier and bandit routing behind one virtual model in LiteLLM |
 | [vLLM semantic router](configuration/semantic-router.md) | Opt-in classifier-based routing on a dedicated Envoy AI Gateway, and its dashboard |

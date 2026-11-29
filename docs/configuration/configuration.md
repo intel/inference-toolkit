@@ -107,7 +107,7 @@ keycloak_client_id: "inference-client"
 ## KServe
 
 ```yaml
-# kserve_version: "0.18.0"          # default: 0.18.0, or 0.21.0 with envoy_gateway_upgrade: true
+# kserve_version: "0.18.0"          # default: 0.21.0, or 0.18.0 with envoy_gateway_upgrade: false
 # kserve_deploy_mode: "Standard"     # Standard | Knative
 # kserve_namespace: "kserve"
 # kserve_llmisvc_epp_image: "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0"

@@ -8,7 +8,7 @@
 kserve_releases:
   baseline: "0.18.0"
   latest: "0.21.0"
-kserve_version: "{{ kserve_releases['latest' if envoy_gateway_upgrade | default(false) | bool else 'baseline'] }}"
+kserve_version: "{{ kserve_releases['latest' if envoy_gateway_upgrade | default(true) | bool else 'baseline'] }}"
 kserve_namespace: "kserve"
 # ── OpenShift (cluster_distribution) ─────────────────────────────────────────
 # OpenShift AI runs the KServe controllers, and routes every LLMInferenceService

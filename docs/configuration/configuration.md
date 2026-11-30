@@ -64,8 +64,8 @@ Envoy AI Gateway sits behind the edge gateway and dispatches requests to the KSe
 model backends (`AIGatewayRoute` CRDs, EPP endpoint picker), on one OpenAI-compatible URL.
 
 ```yaml
-# Unset, it follows the platform Envoy Gateway: 1.9 → 1.2.1, 1.8 → 1.1.0, 1.7 → 0.6.0.
-# envoy_ai_gateway_version: "1.2.1"
+# Unset, it follows the platform Envoy Gateway: 1.10 → 1.3.0, 1.9 → 1.2.1, 1.8 → 1.1.0, 1.7 → 0.6.0.
+# envoy_ai_gateway_version: "1.3.0"
 envoy_ai_gateway_namespace: "envoy-ai-gateway-system"
 ```
 
@@ -107,7 +107,7 @@ auth_type: "jwt"   # jwt (default): Keycloak JWT on inference.<domain>
 ## KServe
 
 ```yaml
-# kserve_version: "0.18.0"          # default: 0.18.0, or 0.21.0 with envoy_gateway_upgrade: true
+# kserve_version: "0.18.0"          # default: 0.21.0, or 0.18.0 with envoy_gateway_upgrade: false
 # kserve_deploy_mode: "Standard"     # Standard | Knative
 # kserve_namespace: "kserve"
 # kserve_llmisvc_epp_image: "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0"

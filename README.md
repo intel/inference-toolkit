@@ -85,7 +85,7 @@ When the command returns it prints the inference endpoint and a ready-to-run `cu
 With the default `auth_type: jwt`, requests need a sign-in token. This script gets one for you:
 
 ```bash
-source ./ext/enterprise.ai-inference/model_manager/scripts/get-keycloak-token.sh
+source ./ext/inference-toolkit/model_manager/scripts/get-keycloak-token.sh
 # Exports: TOKEN, GATEWAY_IP, GATEWAY_DOMAIN, GATEWAY_URL
 ```
 

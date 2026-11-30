@@ -555,7 +555,9 @@ def global_config() -> Path | None:
 
 
 def inference_config() -> Path | None:
-    return find_config("MM_INFERENCE_CONFIG", "env/local/config.inference.yaml", "ext/enterprise.ai-inference/config.yaml")
+    # This repo's own config.yaml, wherever ext/ cloned it.
+    shipped = MM_DIR.parent / "config.yaml"
+    return find_config("MM_INFERENCE_CONFIG", "env/local/config.inference.yaml") or (shipped if shipped.is_file() else None)
 
 
 @cache

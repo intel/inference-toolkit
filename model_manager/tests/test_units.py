@@ -1882,7 +1882,7 @@ def test_space_check_runs_only_before_a_download_and_counts_reusable_bytes(tmp_p
                                         ["toolkit_manager.sh", "es_auto_installer.sh"]])
 def test_repo_root_found_by_either_installer_name(monkeypatch, tmp_path, installers):
     """A checkout is recognised by toolkit_manager.sh, its former name es_auto_installer.sh, or both."""
-    mm_dir = tmp_path / "checkout/ext/enterprise.ai-inference/model_manager"
+    mm_dir = tmp_path / "checkout/ext/inference-toolkit/model_manager"
     mm_dir.mkdir(parents=True)
     for installer in installers:
         (tmp_path / "checkout" / installer).write_text("#!/bin/bash\n")

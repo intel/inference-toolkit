@@ -57,6 +57,7 @@ envoy_ai_gateway_namespace: "envoy-ai-gateway-system"
 # All dependent settings (NRI install, kubelet flags, model annotations) are
 # auto-derived from this value.
 #   nri-balloons    (default) NRI balloons resource policy — NUMA-aware pinning
+#   cpu-pinning-operator  the same plugin, run by intel/cpu-pinning-operator
 #   kubelet-static  kubelet static CPU manager (Guaranteed QoS pinning)
 #   best-effort     no pinning, standard scheduler
 #

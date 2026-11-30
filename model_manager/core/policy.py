@@ -213,6 +213,13 @@ class KubeletStatic(BestEffort):
                 "(proceed anyway) or MM_SKIP_PREFLIGHT=1 (skip check).")
 
 
+class CpuPinningOperator(BestEffort):
+    """intel/cpu-pinning-operator: its admission webhook annotates the pod and the NRI balloons plugin pins it,
+    so the manifest carries no balloon annotation; the operator's own capacity check stands in for the pre-flight."""
+    name = "cpu-pinning-operator"
+    label = "operator"
+
+
 class GpuRuntime(BestEffort):
     """device: gpu runtimes carry no CPU pinning: balloons and static-CPU alignment are Xeon placement
     controls, and the accelerator resource limit does the scheduling. The pod is rendered without a CPU
@@ -296,7 +303,7 @@ class GpuRuntime(BestEffort):
                 "with MM_PREFLIGHT=warn (proceed anyway) or MM_SKIP_PREFLIGHT=1 (skip check).")
 
 
-POLICIES = {p.name: p for p in (NriBalloons, KubeletStatic, BestEffort)}
+POLICIES = {p.name: p for p in (NriBalloons, CpuPinningOperator, KubeletStatic, BestEffort)}
 
 
 def _gpu_usage(pods: list, m: Model, resource: str) -> tuple[dict, dict, int]:
@@ -407,7 +414,7 @@ def whole_cpus(cpu: str, floor: bool = False) -> int:
 
 def resolve_policy(requested: str, node: str) -> BestEffort:
     if requested and requested not in POLICIES:
-        abort(f"Invalid --cpu-policy '{requested}'. Valid: nri-balloons, kubelet-static, best-effort.")
+        abort(f"Invalid --cpu-policy '{requested}'. Valid: nri-balloons, cpu-pinning-operator, kubelet-static, best-effort.")
     env_policy = os.environ.get("MM_CPU_POLICY", "")
     if not requested and env_policy:
         requested = env_policy.lower() if env_policy.lower() in POLICIES else ""
@@ -424,9 +431,11 @@ def resolve_policy(requested: str, node: str) -> BestEffort:
             info(f"Detected kubelet static CPU manager on '{node}' — using kubelet-static.")
         elif k8s.succeeds("get", "daemonset", "nri-resource-policy-balloons", "-n", "kube-system", "-o", "name"):
             requested = "nri-balloons"
+        elif k8s.succeeds("get", "balloonsclusterconfigs.cpu-pinning-operator.intel.com", "cluster", "-o", "name"):
+            requested = "cpu-pinning-operator"
         else:
             requested = "best-effort"
-            warn("No CPU-pinning mechanism detected (no NRI balloons DaemonSet, kubelet cpuManagerPolicy is not "
+            warn("No CPU-pinning mechanism detected (no NRI balloons DaemonSet or CPU Pinning Operator, kubelet cpuManagerPolicy is not "
                  "static) — deploying best-effort, without CPU pinning.")
     return POLICIES[requested]()
 

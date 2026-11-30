@@ -187,12 +187,13 @@ A single switch controlling all CPU-pinning infrastructure. Dependent settings �
 install, kubelet flags, model annotations — are derived from it.
 
 ```yaml
-kubernetes_cpu_policy: "nri-balloons"   # nri-balloons | kubelet-static | best-effort
+kubernetes_cpu_policy: "nri-balloons"   # nri-balloons | cpu-pinning-operator | kubelet-static | best-effort
 ```
 
 | Value | Behaviour |
 |---|---|
 | `nri-balloons` (default) | NRI balloons resource policy — NUMA-aware pinning |
+| `cpu-pinning-operator` | NRI balloons run by the CPU Pinning Operator; its webhook pins model pods |
 | `kubelet-static` | kubelet static CPU manager — Guaranteed QoS pinning |
 | `best-effort` | No pinning, standard scheduler |
 

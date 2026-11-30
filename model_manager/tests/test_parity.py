@@ -159,6 +159,19 @@ HELP_GPU = [(r"^  --tp N .*\n",
              r"  --gpus N             GPUs per pod (device: gpu runtimes, e.g. vllm-cuda); also the default --tp\n"),
             (r"vllm \(default\) \| openvino  \(alias: --runtime\)$", "vllm (default) | openvino | vllm-cuda | vllm-xpu  (alias: --runtime)")]
 
+# The cpu-pinning-operator policy: one more value in the help, the errors and auto-detection.
+HELP_OPERATOR = [
+    (r"(CPU pinning: nri-balloons \| )(kubelet-static \| best-effort)$",
+     r"\1cpu-pinning-operator |\n                            \2"),
+    (r"(Cluster CPU policy: nri-balloons \(default\) \|\n\s+)(kubelet-static)", r"\1cpu-pinning-operator | \2"),
+    (r"^(                  per TP shard\. Requires the nri_cpu_balloons Ansible role\.\n)",
+     r"\1  cpu-pinning-operator\n                  The same plugin, run by intel/cpu-pinning-operator: its\n"
+     r"                  webhook pins matched pods, so no balloon annotation and no\n"
+     r"                  pre-flight here. Requires kubernetes_cpu_policy=cpu-pinning-operator.\n"),
+]
+VALID_OPERATOR = (r"Valid: nri-balloons, ", "Valid: nri-balloons, cpu-pinning-operator, ")
+DETECT_OPERATOR = (r"no NRI balloons DaemonSet, ", "no NRI balloons DaemonSet or CPU Pinning Operator, ")
+
 
 def nri_node(in_use: int) -> list:
     """One Ready NRI worker w1: 2 NUMA nodes, 128 logical CPUs, siblings reserved; in_use balloon CPUs taken."""
@@ -240,7 +253,8 @@ CASES = [
         (r"^\[WARN \]  NRI balloons DaemonSet not found.*\nTraceback[\s\S]*?ValueError: .*\n", ""),
         (r"^<MM>/model-manager: line \d+: .*\n", "")]),
     case("nri-disabled-legacy-flag", "deploy", "qwen3-0-6b", "--dry-run", env={"MM_NRI_ENABLED": "false"}),
-    case("invalid-policy-env", "deploy", "qwen3-0-6b", "--dry-run", env={"MM_CPU_POLICY": "foo"}),
+    case("invalid-policy-env", "deploy", "qwen3-0-6b", "--dry-run", env={"MM_CPU_POLICY": "foo"},
+         deviations=[DETECT_OPERATOR]),
     case("gateway-ref-env", "deploy", "qwen3-0-6b", "--dry-run",
          env={**BE, "MM_INFERENCE_GATEWAY": "gw2", "MM_INFERENCE_GATEWAY_NS": "gwns"}),
     case("fx-inline-template", "deploy", "tmpl-inline", "--dry-run", "--tp", "2", "--arg", "--trust-remote-code",
@@ -267,10 +281,12 @@ CASES = [
     case("fx-bad-env", "deploy", "badenv", "--dry-run", env=BE, catalog=FIXTURE),
     case("fx-bad-template", "deploy", "badtpl", "--dry-run", env=BE, catalog=FIXTURE),
     # CLI surface and validation errors.
-    case("no-args", deviations=[HELP_SVC_NS, *HELP_LIST, *HELP_HFID, *HELP_MEMORY, *HELP_GPU, *HELP_SCALING]),
-    case("help", "--help", deviations=[HELP_SVC_NS, *HELP_LIST, *HELP_HFID, *HELP_MEMORY, *HELP_GPU, *HELP_SCALING]),
+    case("no-args", deviations=[HELP_SVC_NS, *HELP_LIST, *HELP_HFID, *HELP_MEMORY, *HELP_GPU, *HELP_SCALING,
+                                *HELP_OPERATOR]),
+    case("help", "--help", deviations=[HELP_SVC_NS, *HELP_LIST, *HELP_HFID, *HELP_MEMORY, *HELP_GPU, *HELP_SCALING,
+                                       *HELP_OPERATOR]),
     case("help-command", "help", deviations=[HELP_SVC_NS, *HELP_LIST, *HELP_HFID, *HELP_MEMORY, *HELP_GPU,
-                                             *HELP_SCALING]),
+                                             *HELP_SCALING, *HELP_OPERATOR]),
     case("version", "version"),
     case("version-flag", "-v"),
     case("unknown-option", "deploy", "qwen3-0-6b", "--bogus"),
@@ -286,7 +302,7 @@ CASES = [
     case("runtime-version-missing", "deploy", "llama3-8b-awq", "--server-version", "9.9", env=BE,
          deviations=[V0330]),
     case("flat-runtime-version", "deploy", "qwen3-5-2b-ovms", "--server-version", "1", env=BE),
-    case("invalid-cli-policy", "deploy", "qwen3-0-6b", "--cpu-policy", "bogus", "--dry-run"),
+    case("invalid-cli-policy", "deploy", "qwen3-0-6b", "--cpu-policy", "bogus", "--dry-run", deviations=[VALID_OPERATOR]),
     # Side effects (fake cluster).
     case("deploy-detached", "deploy", "qwen3-0-6b", env=BE, k8s=DOWNLOAD + POOL + QWEN_READY,
          deviations=[NO_LITELLM_URL]),

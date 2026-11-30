@@ -53,6 +53,13 @@
   failed_when: false
   register: _llm_nri_ds
 
+- name: "llm_services | Check CPU Pinning Operator cluster config"
+  ansible.builtin.command:
+    cmd: kubectl get balloonsclusterconfigs.cpu-pinning-operator.intel.com cluster -o name
+  changed_when: false
+  failed_when: false
+  register: _llm_cpo_bcc
+
 - name: "llm_services | Read kubelet cpuManagerPolicy from a node"
   ansible.builtin.shell: |
     set -o pipefail
@@ -70,6 +77,7 @@
     msg:
       - "Configured kubernetes_cpu_policy: {{ kubernetes_cpu_policy | default('nri-balloons') }}"
       - "NRI balloons DaemonSet: {{ 'present' if _llm_nri_ds.rc == 0 else 'absent' }}"
+      - "CPU Pinning Operator: {{ 'present' if _llm_cpo_bcc.rc == 0 else 'absent' }}"
       - "kubelet cpuManagerPolicy: {{ _llm_kubelet_cpu_policy.stdout | default('') | trim | default('unknown (needs RBAC on nodes/proxy)', true) }}"
 
 - name: "llm_services | Warn when the CPU policy does not match the cluster"
@@ -81,6 +89,9 @@
       the nri-resource-policy-balloons DaemonSet is not present in kube-system.
       Models will be annotated for NRI but get no CPU pinning. Run the
       nri_cpu_balloons role (./toolkit_manager.sh install nri_cpu_balloons).
+      {%- elif (kubernetes_cpu_policy | default('nri-balloons')) == 'cpu-pinning-operator' %}
+      the CPU Pinning Operator is not installed (no BalloonsClusterConfig/cluster).
+      Models will get no CPU pinning. Run ./toolkit_manager.sh install cpu_pinning_operator.
       {%- else %}
       kubelet reports cpuManagerPolicy='{{ _llm_kubelet_cpu_policy.stdout | default('') | trim }}',
       not 'static'. Guaranteed pods will NOT get exclusive CPUs. Re-run
@@ -89,6 +100,7 @@
       {%- endif %}
   when: >-
     ((kubernetes_cpu_policy | default('nri-balloons')) == 'nri-balloons' and _llm_nri_ds.rc != 0)
+    or ((kubernetes_cpu_policy | default('nri-balloons')) == 'cpu-pinning-operator' and _llm_cpo_bcc.rc != 0)
     or ((kubernetes_cpu_policy | default('nri-balloons')) == 'kubelet-static'
         and (_llm_kubelet_cpu_policy.stdout | default('') | trim) not in ['static', ''])
 

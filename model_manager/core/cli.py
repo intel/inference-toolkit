@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import __version__, k8s, platform, renderer, routing, sizer
 from .config import (MM_DIR, Catalog, Model, Sizing, hf_config, hf_weight_bytes, hub_unreachable, is_uint, mm_path,
-                     pick, resolve, resolve_autoscaling, text, truthy)
+                     pick, resolve, resolve_autoscaling, runtime_alias, text, truthy)
 from .download import download_weights
 from .policy import (ANN, GpuRuntime, mem_bytes, memory_gate, preflight_gate, resolve_auto_cpu, resolve_policy,
                      whole_cpus)
@@ -824,13 +824,14 @@ def _catalog_server(catalog: Catalog, e: dict) -> tuple[str, str]:
     """The server and version `deploy <name>` picks with no flags, read the way _from_catalog and
     _select_image read them, and the kind it creates."""
     servers = pick(e, "servers", {}) if isinstance(pick(e, "servers", {}), dict) else {}
+    servers = {runtime_alias(k): v for k, v in servers.items()}
     if servers:
-        server = text(pick(e, "default_server")) or min(servers, default="")
+        server = runtime_alias(text(pick(e, "default_server"))) or min(servers, default="")
         entry = pick(servers, server, {})
         declared = [text(v) for v in pick(entry, "versions", [])] if isinstance(entry, dict) else []
         version = text(pick(entry, "default", declared[0] if declared else ""))
     else:
-        server, version = text(pick(e, "runtime")) or catalog.runtime, text(pick(e, "server_version"))
+        server, version = runtime_alias(text(pick(e, "runtime"))) or catalog.runtime, text(pick(e, "server_version"))
     rt = catalog.runtime_config(server, required=False) if server else {}
     versions = rt.get("versions")
     if not version and isinstance(versions, dict):  # the runtime's default, else its lowest version

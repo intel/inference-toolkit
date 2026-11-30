@@ -320,6 +320,7 @@
           kserve:
             controller:
               affinity: "{{ _platform_affinity | default({}) }}"
+              rbacProxyImage: "{{ kserve_rbac_proxy_image }}"
       register: _kserve_helm_resources
       until: _kserve_helm_resources is succeeded
       retries: "{{ helm_retries | default(3) }}"
@@ -477,7 +478,10 @@
         create_namespace: true
         wait: true
         timeout: "5m0s"
-      when: _lws_check.status is not defined or _lws_check.status is none
+      # Installs it, or upgrades a release on another chart version.
+      when: >-
+        _lws_check.status is not defined or _lws_check.status is none
+        or (_lws_check.status.chart | default('') | regex_replace('^lws-v?', '')) != (kserve_lws_version | regex_replace('^v', ''))
       register: _kserve_helm_lws
       until: _kserve_helm_lws is succeeded
       retries: "{{ helm_retries | default(3) }}"

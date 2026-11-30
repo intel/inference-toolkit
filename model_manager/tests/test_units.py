@@ -970,7 +970,7 @@ def test_iim_on_openshift_runs_kserves_vllm_command(monkeypatch):
     main = _main(doc)
     assert m.container == {} and m.serves_vllm and "command" not in main
     assert m.run_as_user == "1001"                          # still the image's user: the download job writes as it
-    assert main["image"] == "docker.io/intel/inference-xeon-qwen-qwen3-4b:0.1.0"
+    assert main["image"] == "docker.io/intel/inference-xeon-qwen-qwen3-4b:0.2.0"
     assert {"--served-model-name", "--enable-auto-tool-choice", "--max-model-len"} <= set(main["args"])
 
 
@@ -979,7 +979,7 @@ def test_server_override_uses_the_selected_runtimes_image(monkeypatch):
     m, doc = _render(monkeypatch, "iim-qwen3-4b", "--server", "vllm", "--server-version", "0.28.0")
     assert m.image == "docker.io/vllm/vllm-openai-cpu:v0.28.0" and "command" not in _main(doc)
     m, _ = _render(monkeypatch, "iim-qwen3-4b")
-    assert m.image == "docker.io/intel/inference-xeon-qwen-qwen3-4b:0.1.0"
+    assert m.image == "docker.io/intel/inference-xeon-qwen-qwen3-4b:0.2.0"
 
 
 def test_explicit_default_server_keeps_the_models_image(tmp_path):

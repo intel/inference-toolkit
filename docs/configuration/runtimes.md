@@ -53,14 +53,14 @@ Version selection, highest precedence first:
 The default runtime. It runs the [Intel® Inference Microservices](https://hub.docker.com/u/intel)
 launcher (`python3 -m inference_runtime.cli serve`), which picks a tuned vLLM profile for
 the model and then starts vLLM. Catalog models with their own IIM image set it with
-`image:` (e.g. `intel/inference-xeon-qwen-qwen3-4b:0.1.0`) and get that model's Intel profile.
-Every other model runs on the base image `intel/inference-xeon-base:0.1.0` with its
+`image:` (e.g. `intel/inference-xeon-qwen-qwen3-4b:0.2.0`) and get that model's Intel profile.
+Every other model runs on the base image `intel/inference-xeon-base:0.2.0` with its
 generic bf16 profile.
 
 ```yaml
 runtimes:
   iims:
-    image: "docker.io/intel/inference-xeon-base:0.1.0"
+    image: "docker.io/intel/inference-xeon-base:0.2.0"
     categories:
       llm:    { args: [--max-model-len, auto], defaults: { cpu: 8,  memory: "32Gi", kv_cache_gb: 16 } }
       vlm:    { args: [--max-model-len, auto], defaults: { cpu: 16, memory: "48Gi", kv_cache_gb: 16 } }

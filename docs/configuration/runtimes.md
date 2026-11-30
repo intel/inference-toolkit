@@ -100,14 +100,8 @@ runtimes:
     versions:
       "0.33.0":                  # its KV check counts page cache as used: large models can fail
         image: "docker.io/vllm/vllm-openai-cpu:v0.33.0"
-      "0.24.0":
-        image: "docker.io/vllm/vllm-openai-cpu:v0.24.0"
       "0.28.0":
         image: "docker.io/vllm/vllm-openai-cpu:v0.28.0"
-      "0.33.0":                  # opt-in only (--server-version 0.33.0), not yet validated
-        image: "docker.io/vllm/vllm-openai-cpu:v0.33.0"
-      "0.19.1":
-        image: "docker.io/vllm/vllm-openai-cpu:v0.19.1"
         # optional env:/args: DELTAS on top of the common env and category args
     categories:
       llm:    { defaults: { cpu: 8,  memory: "16Gi", kv_cache_gb: 8 } }

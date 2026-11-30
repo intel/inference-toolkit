@@ -665,11 +665,11 @@ def test_a_deployed_model_with_unchanged_inputs_keeps_its_sizing(hub, monkeypatc
 @pytest.mark.parametrize("live_argv, argv", [
     ([], ["--tp", "2"]),                                  # TP changed: sized at tp=1, now two workers
     ([], ["--arg", "--max-model-len=16384"]),             # context changed
-    ([], ["--server-version", "0.28.0"]),                 # a different image
+    ([], ["--server-version", "0.33.0"]),                 # a different image
 ])
 def test_changed_inputs_re_size_a_deployed_model(hub, monkeypatch, tmp_path, live_argv, argv):
-    catalog = _catalog(tmp_path, memory="auto", servers={"vllm": {"versions": ["0.24.0", "0.28.0"],
-                                                                  "default": "0.24.0"}})
+    catalog = _catalog(tmp_path, memory="auto", servers={"vllm": {"versions": ["0.28.0", "0.33.0"],
+                                                                  "default": "0.28.0"}})
     monkeypatch.setattr(k8s, "get_json", lambda *a: _live(_inputs(catalog, *live_argv), "40Gi", "16"))
     m, s, main, env = _sized("m", *argv, catalog=catalog)
     assert s is not None and m.sizing[cli.SIZING_INPUTS] == _inputs(catalog, *argv)  # sized again, for memory_gate
@@ -705,10 +705,6 @@ def test_openshift_additional_args_are_sized(hub, monkeypatch):
     tp = cli._tensor_parallel(m, cli_args, o.env)
     s = cli._apply_sizing(m, cat, o, cli_args, tp)
     assert tp == 2 and round(s.weights_gib, 2) == 29.92  # bf16 weights served as float32
-
-
-def test_version_0191_takes_the_category_kv(hub):
-    assert _sized("qwen3-0-6b", "--server", "vllm", "--server-version", "0.19.1")[3]["VLLM_CPU_KVCACHE_SPACE"] == "8"
 
 
 @pytest.mark.parametrize("memory, needed, env, aborts", [

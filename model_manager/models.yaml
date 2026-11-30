@@ -134,30 +134,6 @@ models:
     args: [ --enable-auto-tool-choice, --tool-call-parser, gemma4 ]
     env: { VLLM_CPU_SGL_KERNEL: "0" }  # its vision tower feeds the AMX SGL kernel a 3D tensor (vllm runtime sets 1)
 
-  - name: whisper-small                # speech-to-text (/v1/audio/transcriptions)
-    model_id: openai/whisper-small
-    category: llm
-    runtime: vllm
-    server_version: "0.28.0"
-    cpu: auto
-    memory: 24Gi
-    # Encoder-decoder: prefix caching kills the engine on the first request (no cross-attention caching).
-    args: [ --dtype, float32, --enforce-eager, --no-enable-prefix-caching, --tensor-parallel-size, "1" ]
-    env:
-      VLLM_RPC_TIMEOUT: "100000"
-      VLLM_ALLOW_LONG_MAX_MODEL_LEN: "1"
-      VLLM_ENGINE_ITERATION_TIMEOUT_S: "120"
-      TRITON_CACHE_DIR: "/tmp/.triton"
-      USER: "vllm"
-      VLLM_CPU_KVCACHE_SPACE: "10"
-      VLLM_CPU_NUM_OF_RESERVED_CPU: "0"
-      HF_HUB_DISABLE_XET: "1"
-      VLLM_CPU_SGL_KERNEL: "1"
-      TORCHDYNAMO_DISABLE: "1"
-      TORCH_INDUCTOR_CACHE_DIR: "/tmp/torchinductor_cache"
-      XDG_CACHE_HOME: "/tmp/.cache"
-      HF_HOME: "/tmp/huggingface"
-
   # Backs the LiteLLM guardrail, which is fail-closed: an OOM here blocks every request.
   - name: qwen3guard
     model_id: Qwen/Qwen3Guard-Gen-0.6B

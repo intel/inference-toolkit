@@ -83,9 +83,7 @@ launcher picks the TP1 one unless told otherwise. With `--tp 2` or `--tp 4`, mod
 launcher's choice, with a warning; `env: { INFERENCE_PROFILE_ID: ... }` on a model picks one by hand.
 
 > [!NOTE]
-> The 0.2.0 images run vLLM 0.33.0. The iims runtime has no speech-to-text category, so
-> the catalog serves `whisper-small` on the vLLM runtime (0.28.0). Gated repos (Llama)
-> need `HF_TOKEN`.
+> The 0.2.0 images run vLLM 0.33.0. Gated repos (Llama) need `HF_TOKEN`.
 
 ## vLLM
 

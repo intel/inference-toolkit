@@ -85,7 +85,7 @@ kserve_knative_namespace: "knative-serving"
 #   by the envoy_gateway / envoy_ai_gateway roles.
 # ---------------------------------------------------------------------------
 kserve_llmisvc_enabled: true
-kserve_lws_version: "v0.11.1"
+kserve_lws_version: "v0.9.0"
 kserve_lws_namespace: "lws-system"
 kserve_lws_helm_repo: "oci://registry.k8s.io/lws/charts/lws"
 

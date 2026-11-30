@@ -361,7 +361,7 @@ def resolve(catalog: Catalog, target: str, o: Any) -> Model:
     """Resolve a catalog model (or --hfid) plus CLI overrides into the Model to deploy."""
     if o.id:
         name = o.name or re.sub(r"[^a-zA-Z0-9]", "-", o.id.rsplit("/", 1)[-1]).lower()
-        m = Model(name=name, namespace=catalog.namespace, model_id=o.id, runtime=o.server or catalog.runtime,
+        m = Model(name=name, namespace=catalog.namespace, model_id=o.id, runtime=runtime_alias(o.server) or catalog.runtime,
                   version=o.server_version, replicas=catalog.replicas)
     elif target:
         m = _from_catalog(catalog, target, o)

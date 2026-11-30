@@ -1906,4 +1906,7 @@ def test_legacy_iims_runtime_name_still_resolves(tmp_path, monkeypatch, capsys):
     assert rt["image"] == "docker.io/intel/inference-xeon-base:0.2.0"          # the legacy overlay
     assert rt["container"]["args_env"] == "INFERENCE_ENGINE_ARGS"               # the renamed runtime's values.yaml
     assert config.resolve(cat, "m", cli.parse_args(["deploy", "m", "--server", "iims"])).runtime == m.runtime
+    hf = config.resolve(Catalog(cli.MM_DIR / "models.yaml"), "x",
+                        cli.parse_args(["deploy", "--hfid", "org/x", "--server", "iims"]))
+    assert hf.runtime == "intel-inference-microservices"                       # --hfid takes the alias too
     assert "is now 'intel-inference-microservices'" in capsys.readouterr().err

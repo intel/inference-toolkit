@@ -19,8 +19,8 @@ from . import __version__, k8s, platform, renderer, routing, sizer
 from .config import (MM_DIR, Catalog, Model, Sizing, hf_config, hf_weight_bytes, hub_unreachable, is_uint, mm_path,
                      pick, resolve, resolve_autoscaling, text, truthy)
 from .download import download_weights
-from .policy import (ANN, GpuRuntime, mem_bytes, memory_gate, preflight_gate, resolve_auto_cpu, resolve_policy,
-                     whole_cpus)
+from .policy import (ANN, GpuRuntime, mem_bytes, memory_gate, operator_pins_gpu, preflight_gate, resolve_auto_cpu,
+                     resolve_policy, whole_cpus)
 from .stuck import Watch
 from .ui import BOLD, CYAN, DIM, GREEN, RESET, YELLOW, abort, fmt_duration, info, ok, warn
 
@@ -572,7 +572,8 @@ def deploy(o: Options, target: str) -> None:
         info(f"  GPUs: {m.gpus} x {m.accel_resource}")
     if m.node:
         info(f"  Node: {m.node}")
-    policy = GpuRuntime(catalog.pvc) if m.gpu else resolve_policy(o.cpu_policy, m.node)
+    policy = (GpuRuntime(catalog.pvc, operator_pins_gpu(o.cpu_policy)) if m.gpu
+              else resolve_policy(o.cpu_policy, m.node))
     info(f"  CPU policy: {policy.name}")
     resolve_auto_cpu(policy, m, tp)
     policy.prepare(m)

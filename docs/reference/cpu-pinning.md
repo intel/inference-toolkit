@@ -119,7 +119,14 @@ annotation: the operator's admission webhook matches the serving container (`mai
 `kserve-container`), reads the span from `--tensor-parallel-size` and adds the annotation
 itself. model-manager runs no placement pre-flight under this policy; the operator's own
 capacity check applies. With no `MM_CPU_POLICY`, model-manager picks this policy when the
-cluster has `BalloonsClusterConfig/cluster`. The operator is installed and configured from
+cluster has `BalloonsClusterConfig/cluster`.
+
+GPU models (`device: gpu` runtimes) are pinned too, by this policy only: model-manager gives
+the pod a CPU limit equal to its request in whole cores, and the operator puts any pod that
+requests a device in its `balloon-device` type. Its cores are dedicated but not steered to
+the GPU's NUMA node unless the kubelet runs the alpha `KubeletPodResourcesGet` feature gate.
+
+The operator is installed and configured from
 the Toolkit Manager repo
 ([CPU Pinning Operator](https://github.com/intel/toolkit-manager/blob/main/docs/configuration/cpu-pinning-operator.md)).
 

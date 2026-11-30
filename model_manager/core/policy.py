@@ -223,16 +223,22 @@ class CpuPinningOperator(BestEffort):
 class GpuRuntime(BestEffort):
     """device: gpu runtimes carry no CPU pinning: balloons and static-CPU alignment are Xeon placement
     controls, and the accelerator resource limit does the scheduling. The pod is rendered without a CPU
-    limit (Burstable), so kubelet's static CPU manager does not pin it either. Never selected by --cpu-policy."""
+    limit (Burstable), so kubelet's static CPU manager does not pin it either. Never selected by --cpu-policy.
+    The exception is the CPU Pinning Operator (pin): it puts any device pod in its balloon-device, but only one
+    whose CPU request equals its limit in whole cores."""
     name = "n/a (GPU runtime — no CPU pinning)"
     label = "GPU"
 
-    def __init__(self, pvc: str) -> None:
+    def __init__(self, pvc: str, pin: bool = False) -> None:
         """pvc: the model-store claim. rolls: deploy clears it when only spec.replicas changes, so the pods stay.
         slots: per node, how many new replicas its free GPUs take, once preflight has counted them."""
-        self.pvc, self.rolls, self.download_nodes, self.slots = pvc, True, (), None
+        self.pvc, self.rolls, self.download_nodes, self.slots, self.pin = pvc, True, (), None, pin
+        if pin:
+            self.name = "cpu-pinning-operator (GPU: balloon-device)"
 
     def annotations(self, m: Model, tp: int) -> tuple[dict, str]:
+        if self.pin:
+            return {f"{ANN}/type": CpuPinningOperator.name}, str(whole_cpus(m.cpu))
         return {}, m.cpu
 
     def preflight(self, m: Model, tp: int) -> list[str]:
@@ -435,9 +441,18 @@ def resolve_policy(requested: str, node: str) -> BestEffort:
             requested = "cpu-pinning-operator"
         else:
             requested = "best-effort"
-            warn("No CPU-pinning mechanism detected (no NRI balloons DaemonSet or CPU Pinning Operator, kubelet cpuManagerPolicy is not "
-                 "static) — deploying best-effort, without CPU pinning.")
+            warn("No CPU-pinning mechanism detected (no NRI balloons DaemonSet or CPU Pinning Operator, kubelet "
+                 "cpuManagerPolicy is not static) — deploying best-effort, without CPU pinning.")
     return POLICIES[requested]()
+
+
+def operator_pins_gpu(requested: str) -> bool:
+    """Whether GPU pods get a whole-core CPU limit for the CPU Pinning Operator: the policy asked for, else whether
+    the cluster runs the operator. The other CPU policies never pin a GPU pod."""
+    chosen = requested or os.environ.get("MM_CPU_POLICY", "").lower()
+    if chosen:
+        return chosen == CpuPinningOperator.name
+    return k8s.succeeds("get", "balloonsclusterconfigs.cpu-pinning-operator.intel.com", "cluster", "-o", "name")
 
 
 def resolve_auto_cpu(policy: BestEffort, m: Model, tp: int) -> None:

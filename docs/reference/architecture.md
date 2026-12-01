@@ -113,7 +113,7 @@ deploy:
 
 | Runtime | Object | Routing |
 |---|---|---|
-| Intel® Inference Microservices (`iims`, the default) | `LLMInferenceService` | `epp` — EPP endpoint picker; `direct` for embedding and rerank models |
+| Intel® Inference Microservices (`intel-inference-microservices`, the default) | `LLMInferenceService` | `epp` — EPP endpoint picker; `direct` for embedding and rerank models |
 | vLLM (`vllm`) | `LLMInferenceService` | `epp` — EPP endpoint picker; `direct` for embedding and rerank models |
 | OpenVINO (`openvino`) | `LLMInferenceService` | `epp` — EPP endpoint picker; `direct` for embedding and rerank models |
 | vLLM on NVIDIA GPUs (`vllm-cuda`) | `LLMInferenceService` | `epp` — EPP endpoint picker; `direct` for embedding and rerank models |

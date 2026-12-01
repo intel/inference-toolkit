@@ -350,7 +350,7 @@ def _sized(*argv, catalog=None):
     return m, s, main, {e["name"]: e.get("value") for e in main["env"]}
 
 
-LLAMA = ("--hfid", "meta-llama/Llama-3.1-8B-Instruct", "--category", "llm", "--server", "vllm")   # sizing is vLLM-only; iims is the default
+LLAMA = ("--hfid", "meta-llama/Llama-3.1-8B-Instruct", "--category", "llm", "--server", "vllm")   # sizing is vLLM-only; intel-inference-microservices is the default
 
 
 def _catalog(tmp_path, **entry):

@@ -9,7 +9,7 @@ serving objects are standard Kubernetes CRDs.
 
 > [!IMPORTANT]
 > Run it from the **Toolkit Manager folder** as `./model-manager`. That wrapper runs
-> `ext/enterprise.ai-inference/model_manager/model-manager` with your environment's
+> `ext/inference-toolkit/model_manager/model-manager` with your environment's
 > settings: the cluster (`env/<env>/kubeconfig.yaml`), `global_config.yaml`,
 > `config.inference.yaml` and the catalog `models.yaml`. It works on a **running cluster**
 > that Toolkit Manager installed; see [Quick Start](../../README.md#quick-start).
@@ -24,7 +24,7 @@ is picked up automatically (as is any active virtualenv); otherwise install the 
 for the system `python3`:
 
 ```bash
-pip install -r ext/enterprise.ai-inference/model_manager/requirements.txt
+pip install -r ext/inference-toolkit/model_manager/requirements.txt
 ```
 
 ## deploy / undeploy

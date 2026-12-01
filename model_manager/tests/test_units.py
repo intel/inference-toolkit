@@ -1882,13 +1882,35 @@ def test_space_check_runs_only_before_a_download_and_counts_reusable_bytes(tmp_p
                                         ["toolkit_manager.sh", "es_auto_installer.sh"]])
 def test_repo_root_found_by_either_installer_name(monkeypatch, tmp_path, installers):
     """A checkout is recognised by toolkit_manager.sh, its former name es_auto_installer.sh, or both."""
-    mm_dir = tmp_path / "checkout/ext/enterprise.ai-inference/model_manager"
+    mm_dir = tmp_path / "checkout/ext/inference-toolkit/model_manager"
     mm_dir.mkdir(parents=True)
     for installer in installers:
         (tmp_path / "checkout" / installer).write_text("#!/bin/bash\n")
     monkeypatch.setattr(config, "MM_DIR", mm_dir)
     monkeypatch.delenv("MM_GLOBAL_CONFIG_SEARCH", raising=False)
     assert config._repo_roots()[0] == tmp_path / "checkout"
+
+
+@pytest.mark.parametrize("shipped, env_copy, want", [
+    (True, False, "ext/any-name/config.yaml"),
+    (True, True, "env/local/config.inference.yaml"),  # the environment's copy wins
+    (False, False, None),
+])
+def test_inference_config_falls_back_to_shipped(monkeypatch, tmp_path, shipped, env_copy, want):
+    """Without MM_INFERENCE_CONFIG, the env copy wins, else this repo's config.yaml, whatever ext/ named it."""
+    root = tmp_path / "checkout"
+    mm_dir = root / "ext/any-name/model_manager"
+    mm_dir.mkdir(parents=True)
+    (root / "toolkit_manager.sh").write_text("#!/bin/bash\n")
+    if shipped:
+        (mm_dir.parent / "config.yaml").write_text("auth_type: jwt\n")
+    if env_copy:
+        (root / "env/local").mkdir(parents=True)
+        (root / "env/local/config.inference.yaml").write_text("auth_type: jwt\n")
+    monkeypatch.setattr(config, "MM_DIR", mm_dir)
+    monkeypatch.delenv("MM_INFERENCE_CONFIG", raising=False)
+    monkeypatch.delenv("MM_GLOBAL_CONFIG_SEARCH", raising=False)
+    assert config.inference_config() == (root / want if want else None)
 
 
 def test_legacy_iims_runtime_name_still_resolves(tmp_path, monkeypatch, capsys):

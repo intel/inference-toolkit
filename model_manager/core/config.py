@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 
 from . import platform
-from .ui import abort, info
+from .ui import abort, info, warn
 
 MM_DIR = Path(__file__).resolve().parents[1]
 DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
@@ -154,7 +154,7 @@ class Catalog:
         self.data = load_yaml(path) or {}
         d = pick(self.data, "defaults", {})
         self.namespace = text(pick(d, "namespace", "llm-inference"))
-        self.runtime = text(pick(d, "runtime", "vllm"))
+        self.runtime = runtime_alias(text(pick(d, "runtime", "vllm")))
         self.replicas = text(pick(d, "replicas", 1))
         self.require_amx = truthy(pick(d, "require_amx", False))
         self.pvc = text(pick(pick(self.data, "storage", {}), "pvc_name", "model-store"))
@@ -182,12 +182,27 @@ class Catalog:
         An unknown runtime aborts, or gives {} when not required."""
         values = mm_path("MM_RUNTIMES", "runtimes") / name / "values.yaml"
         base = (load_yaml(values) if values.is_file() else None) or {}
-        overlay = pick(pick(self.data, "runtimes", {}), name, {})
+        runtimes = pick(self.data, "runtimes", {})
+        legacy = [k for k, v in LEGACY_RUNTIMES.items() if v == name]
+        overlay = pick(runtimes, name, {}) or next((pick(runtimes, k) for k in legacy if pick(runtimes, k)), {})
         if not base and not overlay:
             if not required:
                 return {}
             abort(f"Runtime '{name}' not found under 'runtimes:' in {self.path} or at {values}")
         return _merge(base, overlay if isinstance(overlay, dict) else {})
+
+
+# Runtime names a catalog seeded before the rename may still use.
+LEGACY_RUNTIMES = {"iims": "intel-inference-microservices"}
+
+
+@cache
+def runtime_alias(name: str) -> str:
+    """The current name for a renamed runtime; warns once per legacy name."""
+    new = LEGACY_RUNTIMES.get(name)
+    if new:
+        warn(f"Runtime '{name}' is now '{new}'; update your models.yaml or --server.")
+    return new or name
 
 
 def _merge(base: dict, overlay: dict) -> dict:
@@ -346,7 +361,7 @@ def resolve(catalog: Catalog, target: str, o: Any) -> Model:
     """Resolve a catalog model (or --hfid) plus CLI overrides into the Model to deploy."""
     if o.id:
         name = o.name or re.sub(r"[^a-zA-Z0-9]", "-", o.id.rsplit("/", 1)[-1]).lower()
-        m = Model(name=name, namespace=catalog.namespace, model_id=o.id, runtime=o.server or catalog.runtime,
+        m = Model(name=name, namespace=catalog.namespace, model_id=o.id, runtime=runtime_alias(o.server) or catalog.runtime,
                   version=o.server_version, replicas=catalog.replicas)
     elif target:
         m = _from_catalog(catalog, target, o)
@@ -427,13 +442,14 @@ def _from_catalog(catalog: Catalog, name: str, o: Any) -> Model:
 
     # Server binding: a servers: map is an allow-list; runtime:/server_version: is shorthand without one.
     servers = shaped(f"model '{name}' servers", pick(e, "servers", {}), dict, catalog.path)
+    servers = {runtime_alias(k): v for k, v in servers.items()}
     explicit = bool(servers)
-    default_server = text(pick(e, "default_server"))
+    default_server = runtime_alias(text(pick(e, "default_server")))
     if not explicit:
-        default_server = text(pick(e, "runtime")) or catalog.runtime
+        default_server = runtime_alias(text(pick(e, "runtime"))) or catalog.runtime
         servers = {default_server: {"default": text(pick(e, "server_version"))}}
     own = default_server or min(servers, default="") or catalog.runtime   # the runtime the model runs on unasked
-    m.runtime = o.server or own
+    m.runtime = runtime_alias(o.server) or own
     if m.runtime != own:
         m.image = ""  # a model's image belongs to its own runtime, not to the one --server picks
     if explicit and m.runtime not in servers:

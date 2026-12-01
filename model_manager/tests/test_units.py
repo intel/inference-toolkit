@@ -357,7 +357,7 @@ def test_litellm_called_directly_in_a_pod(monkeypatch):
 
 
 RT = {"vllm": {}, "ovms": {"container": {"command": ["/ovms/bin/ovms"]}},
-      "iims": {"container": {"command": ["python3"], "args_env": "INFERENCE_ENGINE_ARGS"}},
+      "intel-inference-microservices": {"container": {"command": ["python3"], "args_env": "INFERENCE_ENGINE_ARGS"}},
       "vllm-cuda": {}, "vllm-xpu": {"container": {"command": ["python3"], "chat_template": True}}}
 
 
@@ -365,7 +365,7 @@ RT = {"vllm": {}, "ovms": {"container": {"command": ["/ovms/bin/ovms"]}},
     ("llm", "vllm", "openai/m", None),
     ("embed", "vllm", "hosted_vllm/m", "embedding"),
     ("rerank", "vllm", "hosted_vllm/m", "rerank"),
-    ("rerank", "iims", "hosted_vllm/m", "rerank"),   # the IIM launcher serves vLLM's API
+    ("rerank", "intel-inference-microservices", "hosted_vllm/m", "rerank"),   # the Intel Inference Microservices launcher serves vLLM's API
     ("embed", "vllm-cuda", "hosted_vllm/m", "embedding"),
     ("rerank", "vllm-cuda", "hosted_vllm/m", "rerank"),
     ("embed", "vllm-xpu", "hosted_vllm/m", "embedding"),
@@ -923,7 +923,7 @@ def test_vllm_keeps_kserves_container(monkeypatch):
 
 
 def test_iim_launcher_takes_vllm_args_as_json(monkeypatch):
-    # The IIM launcher's `serve` takes no CLI args: they reach vLLM through INFERENCE_ENGINE_ARGS.
+    # The Intel Inference Microservices launcher's `serve` takes no CLI args: they reach vLLM through INFERENCE_ENGINE_ARGS.
     m, _ = _render(monkeypatch, "iim-qwen3-4b")
     cat = Catalog(cli.MM_DIR / "models.yaml")
     doc = yaml.safe_load(renderer.manifest(m, cat, cli.parse_args(["deploy", "iim-qwen3-4b"]), {}, m.cpu,
@@ -962,7 +962,7 @@ def test_iim_profile_only_where_the_launcher_runs(monkeypatch):
 
 
 def test_iim_on_openshift_runs_kserves_vllm_command(monkeypatch):
-    # OpenShift AI's template starts vLLM itself; the IIM image ships vLLM, so the launcher is skipped there.
+    # OpenShift AI's template starts vLLM itself; the Intel Inference Microservices image ships vLLM, so the launcher is skipped there.
     monkeypatch.setattr(config.platform, "is_openshift", lambda: True)
     monkeypatch.setattr(renderer.platform, "is_openshift", lambda: True)
     monkeypatch.setattr(renderer.platform, "adapt_llmisvc", lambda manifest: manifest)
@@ -970,16 +970,16 @@ def test_iim_on_openshift_runs_kserves_vllm_command(monkeypatch):
     main = _main(doc)
     assert m.container == {} and m.serves_vllm and "command" not in main
     assert m.run_as_user == "1001"                          # still the image's user: the download job writes as it
-    assert main["image"] == "docker.io/intel/inference-xeon-qwen-qwen3-4b:0.1.0"
+    assert main["image"] == "docker.io/intel/inference-xeon-qwen-qwen3-4b:0.2.0"
     assert {"--served-model-name", "--enable-auto-tool-choice", "--max-model-len"} <= set(main["args"])
 
 
 def test_server_override_uses_the_selected_runtimes_image(monkeypatch):
-    # An IIM model's own image belongs to iims; --server vllm takes that runtime's image and version.
+    # An Intel Inference Microservices model's own image belongs to intel-inference-microservices; --server vllm takes that runtime's image and version.
     m, doc = _render(monkeypatch, "iim-qwen3-4b", "--server", "vllm", "--server-version", "0.28.0")
     assert m.image == "docker.io/vllm/vllm-openai-cpu:v0.28.0" and "command" not in _main(doc)
     m, _ = _render(monkeypatch, "iim-qwen3-4b")
-    assert m.image == "docker.io/intel/inference-xeon-qwen-qwen3-4b:0.1.0"
+    assert m.image == "docker.io/intel/inference-xeon-qwen-qwen3-4b:0.2.0"
 
 
 def test_explicit_default_server_keeps_the_models_image(tmp_path):
@@ -1010,9 +1010,9 @@ def test_launcher_args_env_cannot_be_overridden(monkeypatch):
 
 
 def test_args_json_rejects_positional_args():
-    m = Model(name="m", namespace="ns", runtime="iims")
+    m = Model(name="m", namespace="ns", runtime="intel-inference-microservices")
     assert json.loads(renderer.args_json(m, ["--a", "1", "--b", "--c=x"])) == {"a": "1", "b": True, "c": "x"}
-    # Multi-value options (nargs="+") become a list, which the IIM launcher expands to `--flag v1 v2`.
+    # Multi-value options (nargs="+") become a list, which the Intel Inference Microservices launcher expands to `--flag v1 v2`.
     assert json.loads(renderer.args_json(m, ["--lora-modules", "a=x", "b=y", "--max-num-seqs", "8"])) == {
         "lora-modules": ["a=x", "b=y"], "max-num-seqs": "8"}
     assert json.loads(renderer.args_json(m, ["--k", "1", "--k", "2"])) == {"k": "2"}        # last wins
@@ -1049,7 +1049,7 @@ def test_files_belong_to_the_serving_user(monkeypatch):
     monkeypatch.setenv("MM_PLATFORM", "kubernetes")  # platform detection elsewhere writes it to os.environ
     cat = Catalog(cli.MM_DIR / "models.yaml")
     assert config.resolve(cat, "qwen3-5-2b-ovms", cli.Options()).run_as_user == "5000"
-    assert config.resolve(cat, "qwen3-0-6b", cli.Options()).run_as_user == "1001"  # iims: the image's user
+    assert config.resolve(cat, "qwen3-0-6b", cli.Options()).run_as_user == "1001"  # intel-inference-microservices: the image's user
     assert config.resolve(cat, "qwen3-0-6b", cli.parse_args(["deploy", "qwen3-0-6b", "--server", "vllm"])
                           ).run_as_user == "1000"
 
@@ -1889,3 +1889,24 @@ def test_repo_root_found_by_either_installer_name(monkeypatch, tmp_path, install
     monkeypatch.setattr(config, "MM_DIR", mm_dir)
     monkeypatch.delenv("MM_GLOBAL_CONFIG_SEARCH", raising=False)
     assert config._repo_roots()[0] == tmp_path / "checkout"
+
+
+def test_legacy_iims_runtime_name_still_resolves(tmp_path, monkeypatch, capsys):
+    # A catalog seeded before the rename keeps working: iims maps to intel-inference-microservices.
+    monkeypatch.setenv("MM_PLATFORM", "kubernetes")
+    catalog = tmp_path / "models.yaml"
+    catalog.write_text("defaults: {runtime: iims}\n"
+                       "runtimes:\n  iims: {image: \"docker.io/intel/inference-xeon-base:0.2.0\"}\n"
+                       "models:\n  - {name: m, model_id: org/m, category: llm}\n")
+    config.runtime_alias.cache_clear()
+    cat = Catalog(catalog)
+    m = config.resolve(cat, "m", cli.Options())
+    assert m.runtime == "intel-inference-microservices"
+    rt = cat.runtime_config(m.runtime)
+    assert rt["image"] == "docker.io/intel/inference-xeon-base:0.2.0"          # the legacy overlay
+    assert rt["container"]["args_env"] == "INFERENCE_ENGINE_ARGS"               # the renamed runtime's values.yaml
+    assert config.resolve(cat, "m", cli.parse_args(["deploy", "m", "--server", "iims"])).runtime == m.runtime
+    hf = config.resolve(Catalog(cli.MM_DIR / "models.yaml"), "x",
+                        cli.parse_args(["deploy", "--hfid", "org/x", "--server", "iims"]))
+    assert hf.runtime == "intel-inference-microservices"                       # --hfid takes the alias too
+    assert "is now 'intel-inference-microservices'" in capsys.readouterr().err

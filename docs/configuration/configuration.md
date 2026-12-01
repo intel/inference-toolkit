@@ -100,8 +100,8 @@ keycloak_client_id: "inference-client"
 `auth_type` only selects the credential API clients send:
 
 ```yaml
-# auth_type: "jwt"   # jwt (default): Keycloak JWT on inference.<domain>
-#                    # litellm_vkey: LiteLLM virtual key on litellm.<domain>
+auth_type: "jwt"   # jwt (default): Keycloak JWT on inference.<domain>
+                   # litellm_vkey: LiteLLM virtual key on litellm.<domain>
 ```
 
 ## KServe

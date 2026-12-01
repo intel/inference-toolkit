@@ -9,7 +9,7 @@ Short answers with links to the detail. Something failing? See
 
 ### Do I install this repository myself?
 
-No. Toolkit Manager clones it into `ext/enterprise.ai-inference/` with
+No. Toolkit Manager clones it into `ext/inference-toolkit/` with
 `./toolkit_manager.sh init inference` and installs it with `install inference`. See
 [Quickstart](../getting-started/quickstart.md).
 

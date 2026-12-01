@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{NAME}}
+  namespace: {{NAMESPACE}}
+  labels:
+    app.kubernetes.io/part-of: {{MODEL_NAME}}
+    app.kubernetes.io/component: kv-store
+    app.kubernetes.io/managed-by: model-manager
+spec:
+  accessModes:
+    - ReadWriteOnce{{STORAGE_CLASS}}
+  resources:
+    requests:
+      storage: {{SIZE}}

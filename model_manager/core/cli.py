@@ -623,7 +623,8 @@ def deploy(o: Options, target: str) -> None:
     m.gated = _iim_gated(m, catalog)
     manifest = renderer.manifest(m, catalog, o, annotations, cpu, cli_args)
     if o.dry_run:
-        return print(manifest + (f"---\n{kv_offload.pool_manifest(m, tp)}" if kv and kv.remote else ""), end="")
+        return print((f"{kv_offload.store_manifest(m)}---\n" if kv and kv.storage_gb else "") + manifest
+                     + (f"---\n{kv_offload.pool_manifest(m, tp)}" if kv and kv.remote else ""), end="")
     if m.autoscaled:
         _require_autoscaling(m)
 
@@ -863,6 +864,7 @@ def _remove(m: Model, wait: bool, timeout: int) -> None:
     k8s.delete("configmap", f"{m.name}-chat-template", m.namespace, quiet=True)
     if pick(m.rt, "kv_offload"):
         k8s.delete("deployment", kv_offload.pool_name(m), m.namespace, quiet=True)
+        k8s.delete("pvc", kv_offload.store_name(m), m.namespace, quiet=True)
     routing.deregister(m)
     routing.litellm_deregister(m.name)
     if not wait:

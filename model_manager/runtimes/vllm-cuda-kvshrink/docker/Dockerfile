@@ -85,6 +85,6 @@ RUN _iomp5=$(find /usr/local/lib /usr/lib -name libiomp5.so 2>/dev/null | head -
     && { [ "$_iomp5" = /usr/local/lib/libiomp5.so ] || ln -sf "$_iomp5" /usr/local/lib/libiomp5.so; } \
     && ldconfig
 
-COPY kvshrink-entrypoint.sh /usr/local/bin/kvshrink-entrypoint.sh
-RUN chmod 0755 /usr/local/bin/kvshrink-entrypoint.sh
+COPY kvshrink-entrypoint.sh kvshrink-persist.py /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/kvshrink-entrypoint.sh /usr/local/bin/kvshrink-persist.py
 WORKDIR /workspace

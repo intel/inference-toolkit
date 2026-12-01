@@ -9,7 +9,8 @@
 #   KVSHRINK_NUMA_NODE=auto|unset         the NUMA node holding most of those CPUs
 #   KVSHRINK_RDMA_LOCAL_IP=<ip>           UCX_IB_GID_INDEX = the RoCE v2 GID of that IP. With several IPs on one NIC,
 #                                         UCX otherwise advertises the lowest-index GID, which the peer may not route to.
-# Test hooks: KVSHRINK_CPUSET_FILE, KVSHRINK_NODE_DIR, KVSHRINK_SYSFS, KVSHRINK_NET_ADDR_FILE
+#   KVSHRINK_PERSIST_INTERVAL_S=<s>        start kvshrink-persist.py, which persists the pool to IAXL_CACHE_DIR
+# Test hooks: KVSHRINK_CPUSET_FILE, KVSHRINK_NODE_DIR, KVSHRINK_SYSFS, KVSHRINK_NET_ADDR_FILE, KVSHRINK_PERSIST
 set -euo pipefail
 
 CPUSET_FILE="${KVSHRINK_CPUSET_FILE:-/sys/fs/cgroup/cpuset.cpus.effective}"
@@ -125,6 +126,11 @@ PYEOF
     else
         echo "kvshrink-entrypoint: WARNING: no RoCE v2 GID found for ${KVSHRINK_RDMA_LOCAL_IP}; UCX will choose one" >&2
     fi
+fi
+
+# A storage tier (kv_offload.storage): persist DDR groups to it in the background, for the life of the container.
+if [[ -n "${KVSHRINK_PERSIST_INTERVAL_S:-}" ]]; then
+    python3 "${KVSHRINK_PERSIST:-/usr/local/bin/kvshrink-persist.py}" &
 fi
 
 export VLLM_CPU_OMP_THREADS_BIND="$bind"

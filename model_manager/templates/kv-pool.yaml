@@ -36,13 +36,13 @@ spec:
                       - {{NODE}}
       securityContext:
         seccompProfile:
-          type: RuntimeDefault
+          type: RuntimeDefault{{FS_GROUP}}
       containers:
         - name: pool
           image: {{IMAGE}}
           command: ["/usr/local/bin/kvshrink-entrypoint.sh"]
           args: {{ARGS}}
-          env: {{ENV}}
+          env: {{ENV}}{{STORE_MOUNT}}
           resources:
             requests:
               cpu: "{{CPU}}"
@@ -59,4 +59,4 @@ spec:
             runAsUser: {{RUN_AS}}
             runAsGroup: {{RUN_AS}}
             seccompProfile:
-              type: RuntimeDefault
+              type: RuntimeDefault{{STORE_VOLUME}}

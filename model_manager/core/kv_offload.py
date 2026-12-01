@@ -5,9 +5,10 @@ from __future__ import annotations
 import ipaddress
 import json
 import math
+import re
 
 from . import k8s
-from .config import DNS_LABEL, KvOffload, Model, is_uint, pick, text
+from .config import DNS_LABEL, KV_STORE_DIR, KvOffload, Model, is_uint, pick, text
 from .policy import _cpu_millis, gate, mem_bytes, pod_requests
 from .renderer import _list, quote, render, resource_lines, template
 from .ui import abort, info, warn
@@ -24,10 +25,15 @@ VLLM_PORT = 8000
 ANNOTATION = "model-manager/kv-pool"
 MULTUS = "k8s.v1.cni.cncf.io/networks"
 RDMA_IFACE = "rdma0"          # the SR-IOV VF's name in the vLLM pod
+STORAGE_CLASS = re.compile(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?")
 
 
 def pool_name(m: Model) -> str:
     return f"{m.name}-kv-pool"
+
+
+def store_name(m: Model) -> str:
+    return f"{m.name}-kv-store"
 
 
 def _uint(c: dict, key: str, m: Model, default: object = "", where: str = "kv_offload") -> int:
@@ -71,6 +77,20 @@ def _network(remote: dict, kv: KvOffload, m: Model) -> None:
     kv.client_cidr, kv.client_ip = value, str(address.ip)
 
 
+def _storage(c: dict, kv: KvOffload, m: Model) -> None:
+    """kv_offload.storage: a volume IAXL persists the pool's DDR groups to (T3), on the cluster's default
+    StorageClass unless storage_class names another."""
+    storage = c["storage"]
+    if not isinstance(storage, dict):
+        abort(f"Model '{m.name}': kv_offload.storage must be a mapping: {{size_gb: N, storage_class: <class>}}.")
+    kv.storage_gb = _uint(storage, "size_gb", m, where="kv_offload.storage")
+    kv.storage_class = text(pick(storage, "storage_class"))
+    if kv.storage_class and not STORAGE_CLASS.fullmatch(kv.storage_class):
+        abort(f"Model '{m.name}': kv_offload.storage.storage_class must be a StorageClass name, got: {kv.storage_class}")
+    kv.persist_interval_s = _uint(storage, "persist_interval_s", m, pick(c, "persist_interval_s"), "kv_offload.storage")
+    kv.store_claim = store_name(m)
+
+
 def resolve(m: Model, tp: int) -> KvOffload | None:
     """The model's kv_offload over its runtime's (plumbing in runtimes/<name>/values.yaml); None without one."""
     plumbing = pick(m.rt, "kv_offload", {})
@@ -94,6 +114,8 @@ def resolve(m: Model, tp: int) -> KvOffload | None:
     if qat and tp > 1 and not kv.qat_devices:
         abort(f"Model '{m.name}': QAT with tensor parallel size {tp} needs kv_offload.qat_devices, the QAT devices of "
               "each rank '|'-separated (e.g. \"0,1,2,3|4,5,6,7\"): which VFs a rank gets is not predictable.")
+    if pick(c, "storage", {}):
+        _storage(c, kv, m)
     remote = pick(c, "remote", {})
     if not remote:
         return kv
@@ -153,6 +175,8 @@ def _pool_env(kv: KvOffload, cpus: int) -> dict:
                    IAXL_QAT_INSTANCE_NUM=str(len(devices.split("|")[0].split(",")) * 4))
     if iaa:
         env.update(IAXL_IAA_DEVICES="auto", IAXL_IAA_INSTANCE_NUM=str(kv.iaa_wqs * 4))
+    if kv.storage_gb:
+        env.update(IAXL_CACHE_DIR=KV_STORE_DIR, KVSHRINK_PERSIST_INTERVAL_S=str(kv.persist_interval_s))
     return env
 
 
@@ -179,6 +203,9 @@ def apply(m: Model, kv: KvOffload, tp: int) -> None:
         m.extra_resources = _accelerators(kv, tp)
         m.memory = f"{math.ceil(mem_bytes(m.memory) / GIB) + (kv.pool_gb + kv.scratch_gb) * tp}Gi"
         info(f"  KV offload: {kv.pool_gb} GiB x {tp} rank(s) in the pod (memory {m.memory}), compression {kv.compression}")
+    if kv.storage_gb:
+        info(f"  KV storage: {kv.storage_gb}Gi on {kv.storage_class or 'the default StorageClass'} ({kv.store_claim}), "
+             f"persisted every {kv.persist_interval_s}s")
     m.env = {**env, **m.env}
     m.kv = kv
 
@@ -195,9 +222,47 @@ def pool_manifest(m: Model, tp: int) -> str:
                   ARGS=_list([f"            - {quote(a)}" for a in args]),
                   ENV=_list([f"            - name: {k}\n              value: {quote(text(v))}" for k, v in sorted(env.items())]),
                   RESOURCES=resource_lines({text(kv.resources["rdma"]): "1", **_accelerators(kv, tp)}, 14),
-                  RUN_AS=m.run_as_user,
+                  RUN_AS=m.run_as_user, STORE_MOUNT=_store_mount(kv, 10), STORE_VOLUME=_store_volume(kv, 6),
+                  FS_GROUP=f"\n        fsGroup: {m.run_as_user}" if kv.storage_gb else "",
                   FOOTPRINT=quote(json.dumps({"client_node": m.node, "pool_node": kv.pool_node, "port": int(kv.port),
                                               "network": bool(kv.network), "client_ip": kv.client_ip})))
+
+
+def _store_mount(kv: KvOffload, indent: int) -> str:
+    """The storage volume's mount at KV_STORE_DIR (IAXL_CACHE_DIR), a container-level volumeMounts entry."""
+    pad = " " * indent
+    return f"\n{pad}volumeMounts:\n{pad}  - name: kv-store\n{pad}    mountPath: {KV_STORE_DIR}" if kv.storage_gb else ""
+
+
+def _store_volume(kv: KvOffload, indent: int) -> str:
+    pad = " " * indent
+    return (f"\n{pad}volumes:\n{pad}  - name: kv-store\n{pad}    persistentVolumeClaim:\n"
+            f"{pad}      claimName: {kv.store_claim}") if kv.storage_gb else ""
+
+
+def store_manifest(m: Model) -> str:
+    """The PersistentVolumeClaim of the pool's storage tier: ReadWriteOnce, one pool writes it."""
+    kv = m.kv
+    return render(template("kv-store.yaml"), NAME=kv.store_claim, MODEL_NAME=m.name, NAMESPACE=m.namespace,
+                  SIZE=f"{kv.storage_gb}Gi",
+                  STORAGE_CLASS=f"\n  storageClassName: {quote(kv.storage_class)}" if kv.storage_class else "")
+
+
+def _storage_errors(kv: KvOffload) -> list[str]:
+    """The StorageClass the storage tier binds to: the named one, or the cluster's default."""
+    if not kv.storage_gb:
+        return []
+    if kv.storage_class:
+        return [] if k8s.get_json("storageclass", kv.storage_class) else [
+            f"StorageClass {kv.storage_class} (kv_offload.storage.storage_class) was not found."]
+    classes = k8s.get_json("storageclasses")
+    if classes is None:
+        warn("Could not list the StorageClasses — skipping the KV storage check.")
+        return []
+    default = [c for c in pick(classes, "items", []) if text(pick(pick(pick(c, "metadata", {}), "annotations", {}),
+               "storageclass.kubernetes.io/is-default-class")) == "true"]
+    return [] if default else ["No default StorageClass for kv_offload.storage: set storage_class, or install a "
+                               "storage backend (storage_backend in the platform config)."]
 
 
 def _quantity(key: str, value: object) -> int:
@@ -315,8 +380,9 @@ def preflight(m: Model, tp: int) -> list[str]:
     pool daemon (and of a vLLM pod without a network), the namespace's Pod Security level."""
     kv = m.kv
     accel = {k: int(v) for k, v in _accelerators(kv, tp).items()}
+    storage = _storage_errors(kv)
     if not kv.remote:
-        return _short(m.node, accel, m.name) if m.node and accel else []
+        return storage + (_short(m.node, accel, m.name) if m.node and accel else [])
     labels = pick(pick(k8s.get_json("namespace", m.namespace), "metadata", {}), "labels", {})
     level = text(pick(labels, "pod-security.kubernetes.io/enforce"))
     errors = [f"Namespace {m.namespace} enforces Pod Security '{level}', which rejects the host network the RDMA pool "
@@ -331,7 +397,7 @@ def preflight(m: Model, tp: int) -> list[str]:
     else:
         client = _short(m.node, {rdma: 1}, m.name)
     pool_needs = {rdma: 1, **accel, "cpu": int(kv.pool_cpu) * 1000, "memory": kv.pool_memory_gi * GIB}
-    return errors + _port_conflicts(m) + client + _short(kv.pool_node, pool_needs, pool_name(m), kv, tp)
+    return errors + storage + _port_conflicts(m) + client + _short(kv.pool_node, pool_needs, pool_name(m), kv, tp)
 
 
 def check(m: Model, tp: int) -> None:
@@ -339,7 +405,12 @@ def check(m: Model, tp: int) -> None:
 
 
 def reconcile(m: Model, tp: int) -> None:
-    """Apply the remote pool daemon and wait for it before the vLLM pod starts; a local pool leaves none behind."""
+    """Before the vLLM pod starts: the storage tier's claim, and the remote pool daemon, applied and waited for. A
+    model without either leaves none behind."""
+    if m.kv.storage_gb:
+        k8s.apply(store_manifest(m), quiet=True)
+    else:
+        k8s.delete("pvc", store_name(m), m.namespace, quiet=True)
     if not m.kv.remote:
         return k8s.delete("deployment", pool_name(m), m.namespace, quiet=True)
     k8s.apply(pool_manifest(m, tp), quiet=True)

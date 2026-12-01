@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import platform
-from .config import Catalog, Model, gateway_ref, mm_path, pick, text
+from .config import KV_STORE_DIR, Catalog, Model, gateway_ref, mm_path, pick, text
 from .sizer import arg_value
 from .ui import abort, warn
 
@@ -180,9 +180,14 @@ def _annotations(annotations: dict, kind: str) -> str:
         for k, v in annotations.items())
 
 
+def local_store(m: Model) -> bool:
+    """A KV-offload model whose own pod holds the pool and its storage tier (no remote pool daemon)."""
+    return bool(m.kv and m.kv.storage_gb and not m.kv.remote)
+
+
 def _volumes(m: Model) -> tuple[str, str]:
-    """volumeMounts and volumes: the inline chat template's ConfigMap and, on GPU runtimes, a memory-backed
-    /dev/shm (NCCL needs more shared memory for tensor parallelism than the container's 64Mi)."""
+    """volumeMounts and volumes: the inline chat template's ConfigMap, on GPU runtimes a memory-backed /dev/shm
+    (NCCL needs more shared memory for tensor parallelism than the container's 64Mi), and a local KV pool's storage."""
     mounts, volumes = [], []
     if inline_chat_template(m):
         mounts.append(f"          - name: chat-template\n            mountPath: {CHAT_TEMPLATE_DIR}\n"
@@ -192,6 +197,9 @@ def _volumes(m: Model) -> tuple[str, str]:
     if shm:
         mounts.append("          - name: shm\n            mountPath: /dev/shm\n")
         volumes.append(f"      - name: shm\n        emptyDir:\n          medium: Memory\n          sizeLimit: {shm}\n")
+    if local_store(m):
+        mounts.append(f"          - name: kv-store\n            mountPath: {KV_STORE_DIR}\n")
+        volumes.append(f"      - name: kv-store\n        persistentVolumeClaim:\n          claimName: {m.kv.store_claim}\n")
     if not mounts:
         return "", ""
     return "        volumeMounts:\n" + "".join(mounts), "    volumes:\n" + "".join(volumes)
@@ -220,9 +228,11 @@ def _gpu(m: Model, affinity: str) -> tuple[str, str]:
 
 
 def device_groups(m: Model) -> str:
-    """The pod's supplementalGroups (the host's render/video GIDs, runtime `device_groups`); empty on CPU."""
+    """The pod's supplementalGroups (the host's render/video GIDs, runtime `device_groups`), empty on CPU, and the
+    fsGroup that lets the non-root container write a local KV pool's storage volume."""
     gids = [text(g) for g in pick(m.rt, "device_groups", [])] if m.gpu else []
-    return "\n      supplementalGroups: [" + ", ".join(gids) + "]" if gids else ""
+    return ("\n      supplementalGroups: [" + ", ".join(gids) + "]" if gids else "") + \
+        (f"\n      fsGroup: {m.run_as_user}" if local_store(m) else "")
 
 
 # Standalone default; the install always sets MM_PROMETHEUS_URL from observability_namespace.

@@ -10,6 +10,8 @@ prefix, so a GPU node holds longer contexts or more concurrent requests. The poo
 - **remote**: in a pool daemon on another node, which the vLLM pod reaches over RDMA (RoCE). The pool node
   compresses the blocks, with the CPU or with Intel QAT and IAA.
 
+Either can add a **storage tier**: a volume, on any storage backend of the platform, the pool persists to.
+
 A model opts in with `kv_offload:` in `models.yaml`; model-manager renders the pool settings, sizes the pod's
 memory, and in remote mode creates, waits for and removes the `<model>-kv-pool` daemon with the model.
 
@@ -77,6 +79,7 @@ IAXL and vLLM must be a matched pair: IAXL main `556c832` (the Dockerfile's `KVS
 | `remote.port` | 5555 | first of the 32 host ports the model takes on both nodes: the RDMA daemon's (`IAXL_RDMA_DAEMON_PORT`, then one per rank) and, from `port + 16`, IAXL's API (`IAXL_API_CONTROLLER_PORT`, `IAXL_API_WORKER_BASE_PORT`). Give models that share a pool node separate blocks |
 | `remote.cpu` | 16 × TP | daemon vCPUs |
 | `daemon_overhead_gb` | 32 | daemon memory per rank beside its pools |
+| `storage.size_gb`, `storage.storage_class`, `storage.persist_interval_s` | —, cluster default, 60 | optional storage tier (T3): a volume the pool persists to (see [below](#storage-tier-t3)) |
 
 On the host network (no `remote.network`), a remote pool also needs the model's `node:` (the GPU node that owns
 `client_ip`), since the vLLM pod binds that address. `nemotron-mini-4b-kvshrink-rdma` in `models.yaml` is a remote
@@ -113,6 +116,44 @@ model holds `client_ip`.
 Deploy as any model: `./model-manager deploy nemotron-mini-4b-kvshrink --wait`. `--dry-run` prints the
 `LLMInferenceService` and, in remote mode, the pool daemon's Deployment.
 
+### Storage tier (T3)
+
+`kv_offload.storage` adds a volume behind the DDR pool. IAXL writes the pool's groups to it (compressed, as they
+sit in DDR) and, on a DDR miss, reloads a persisted group from it; persisted groups also survive a restart of the
+pod that holds the pool.
+
+```yaml
+kv_offload:
+  pool_gb: 256
+  storage:
+    size_gb: 2000                # the volume, ReadWriteOnce
+    storage_class: local-path    # optional: the cluster's default StorageClass when unset
+    persist_interval_s: 60       # optional, default 60
+```
+
+- **Where:** the pod that holds the pool mounts it at `/kvstore` (`IAXL_CACHE_DIR`), with `fsGroup` so the non-root
+  process can write it: the vLLM pod (local pool) or the pool daemon (remote pool, on the pool node). It is the
+  PersistentVolumeClaim `<model>-kv-store`, created before that pod and deleted on undeploy, or on a deploy without
+  `storage`.
+- **Persist policy:** IAXL writes to disk only when asked, and DDR eviction drops groups it has not written. The
+  image's entrypoint starts `kvshrink-persist.py`, which calls IAXL's `POST /v1/cache/persist` on localhost every
+  `persist_interval_s`, so groups reach the volume before eviction can drop them. IAXL never deletes persisted groups
+  or bounds the disk, so a round is skipped while the volume is 90% full or more (`KVSHRINK_PERSIST_MAX_USED_PCT` in
+  the model's `env`); size the volume for the history you want to keep.
+- **Every storage backend:** without `storage_class` the claim takes the cluster's default class, which the
+  platform's `storage_backend` sets:
+
+  | `storage_backend` | Default class | Notes |
+  |---|---|---|
+  | `local-path` | `local-path` | node-local disk (`/opt/local-path-provisioner`): the fastest reload. The volume binds on first use, so the pod that holds the pool stays on that node |
+  | `nfs` | the NFS class | shared over the network. `local-path` is installed too: set `storage_class: local-path` for node-local disk |
+  | `ceph` | `ceph-block` (RBD) | replicated, survives the node; `ceph-fs` (CephFS) is also there |
+  | `netapp-trident` | the ONTAP class | ONTAP NAS over NFS |
+  | `custom` | `storage_custom_storageclass` | your CSI driver's class |
+
+  ReadWriteOnce works on all of them: one process writes the store. The pre-flight checks that the named class, or a
+  default class, exists.
+
 ## Sizing
 
 - **Local:** the pod requests `memory + (pool_gb + scratch_gb) × TP`; `memory` is vLLM's own (category default
@@ -144,6 +185,11 @@ Compression buys pool capacity, not bandwidth; QAT/IAA are faster than storing r
 
 ## Known limits
 
+- The storage tier is written by explicit persists, not on eviction: a group evicted from DDR between two rounds is
+  lost. Persisted groups are never removed by IAXL, so a full volume stops new persists (they resume once space is
+  freed, for example by deleting the claim on undeploy). Changing a model between local and remote pool with a
+  node-local class needs an undeploy first: the claim stays bound to the node of the pod that used it.
+
 - A remote-pool model runs one replica. An IAXL pool daemon serves one vLLM instance: a second client is refused
   at registration (`kv_caches already registered`, `iaxl/remote_pool/rpc.py`), and KServe replicas cannot each get a
   daemon of their own.
@@ -161,6 +207,9 @@ Compression buys pool capacity, not bandwidth; QAT/IAA are faster than storing r
 | Symptom | Fix |
 |---|---|
 | `Runtime 'vllm-cuda-kvshrink' version '0.29.0' defines no image` | build and push the image, and set it (above) |
+| `KV offload pre-flight: StorageClass ... was not found` / `No default StorageClass` | name an existing class in `storage.storage_class`, or install the platform's storage backend |
+| `<model>-kv-store` stays `Pending` | `kubectl describe pvc`: a node-local class binds only when the pod is scheduled; otherwise the class cannot provision `size_gb` |
+| Pool log `kvshrink-persist: skipped: /kvstore is N% full` | the volume is full: IAXL never removes persisted groups. Enlarge it (if the class can expand) or undeploy to start empty |
 | `KV offload pre-flight: ... enforces Pod Security` | remote mode: use a namespace without `baseline`/`restricted` enforcement |
 | Pool daemon `Pending` on `rdma/hca`, `qat.intel.com/dc` or `iaa.intel.com/wq-user-shared` | list that node under `accel_device_plugins_nodes` (`rdma`, `qat`, `iaa`) and re-run `install accel_device_plugins` |
 | Daemon log `qat_zip: failed to start QAT user space` | the pod got no usable VF: check its `qat.intel.com/dc` request and `device_ownership_from_security_context` |

@@ -9,6 +9,7 @@
 # Plumbing keys: see runtimes/vllm-cuda/values.yaml, plus
 #   container   the image's entrypoint wrapper (CPU pinning from the pod's own cpuset, then `vllm serve`)
 #   kv_offload  defaults of a model's kv_offload: — scratch_gb and daemon_overhead_gb per rank, rdma_port,
+#               persist_interval_s (how often a storage tier is written),
 #               the extended resources of the RDMA/QAT/IAA device plugins, and pool_env: the block format
 #               of upstream setvars.sh, set on the pod that holds the pool
 # =============================================================================
@@ -27,6 +28,7 @@ kv_offload:
   scratch_gb: 8
   daemon_overhead_gb: 32
   rdma_port: 5555
+  persist_interval_s: 60
   resources:
     rdma: rdma/hca
     qat: qat.intel.com/dc

@@ -265,6 +265,9 @@ class Sizing:
     k: SizingConstants = field(default_factory=SizingConstants)  # the constants it was sized with
 
 
+KV_STORE_DIR = "/kvstore"  # where a KV-offload model's storage volume is mounted, its IAXL_CACHE_DIR
+
+
 @dataclass
 class KvOffload:
     """A model's KV-cache offload (core/kv_offload.py): a DDR pool per TP rank, in its own pod or, with pool_node, in a
@@ -289,6 +292,10 @@ class KvOffload:
     pool_cpu: str = ""                        # daemon vCPUs
     overhead_gb: int = 0                      # daemon memory per rank beside its pools
     pool_memory_gi: int = 0                   # daemon memory: (pool + scratch + overhead) x TP
+    storage_gb: int = 0                       # T3: the volume IAXL persists DDR groups to; 0 = none
+    storage_class: str = ""                   # its StorageClass; "" = the cluster default
+    store_claim: str = ""                     # the PersistentVolumeClaim, <model>-kv-store
+    persist_interval_s: int = 0               # how often the pool holder persists new groups to it
 
     @property
     def remote(self) -> bool:

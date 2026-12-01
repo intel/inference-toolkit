@@ -11,6 +11,7 @@ import os
 import subprocess  # nosec B404
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -26,12 +27,12 @@ IMAGE = "registry.example.com/vllm-kvshrink:v0.29.0-556c832"
 ENTRYPOINT = MM / "runtimes" / "vllm-cuda-kvshrink" / "docker" / "kvshrink-entrypoint.sh"
 
 
-def _catalog(tmp: Path, **overrides) -> Path:
-    """models.yaml with the runtime's image set (it ships empty) and RDMA's kv_offload overridden."""
+def _catalog(tmp: Path, model: str = RDMA, **overrides) -> Path:
+    """models.yaml with the runtime's image set (it ships empty) and one model's kv_offload overridden."""
     data = yaml.safe_load((MM / "models.yaml").read_text())
     data["runtimes"]["vllm-cuda-kvshrink"]["versions"]["0.29.0"]["image"] = IMAGE
     for m in data["models"]:
-        if m["name"] == RDMA:
+        if m["name"] == model:
             m["kv_offload"].update(overrides)
     path = tmp / "models.yaml"
     path.write_text(yaml.safe_dump(data))
@@ -45,7 +46,7 @@ def _golden_case(tmp: Path) -> dict:
 
 def _deploy(monkeypatch, tmp_path, name=LOCAL, **overrides):
     """The resolved model after kv_offload.apply, its manifest and, remote, the pool daemon."""
-    monkeypatch.setenv("MM_CONFIG", str(_catalog(tmp_path, **overrides)))
+    monkeypatch.setenv("MM_CONFIG", str(_catalog(tmp_path, name, **overrides)))
     monkeypatch.setenv("MM_PLATFORM", "kubernetes")
     monkeypatch.setenv("MM_LLMISVC_API_VERSION", "v1alpha2")
     catalog = Catalog.load()
@@ -199,10 +200,20 @@ def _pool(name: str, client_node: str, pool_node: str, port: int, **footprint) -
         {"client_node": client_node, "pool_node": pool_node, "port": port, **footprint})}}}
 
 
-def _cluster(monkeypatch, nodes: dict, pods=(), pools=(), enforce: str = "", networks=("llm-inference/rdma-net",)):
+DEFAULT_CLASSES = {"ceph-block": True, "ceph-fs": False, "local-path": False}
+
+
+def _cluster(monkeypatch, nodes: dict, pods=(), pools=(), enforce: str = "", networks=("llm-inference/rdma-net",),
+             classes=DEFAULT_CLASSES):
     """A fake cluster for the pre-flight: nodes' allocatable, running pods, other models' pool Deployments, Multus
-    networks."""
+    networks, StorageClasses (name: is the default); classes=None makes them unreadable."""
     def get_json(kind, name=None, *rest):
+        if kind == "storageclasses":
+            return None if classes is None else {"items": [
+                {"metadata": {"name": n, "annotations": {"storageclass.kubernetes.io/is-default-class": str(d).lower()}}}
+                for n, d in classes.items()]}
+        if kind == "storageclass":
+            return {"metadata": {"name": name}} if classes and name in classes else None
         if kind.startswith("network-attachment-definitions"):
             return {} if f"{rest[-1]}/{name}" in networks else None
         if kind == "namespace":
@@ -302,8 +313,9 @@ def test_reconcile_applies_and_waits_for_the_daemon_and_a_local_pool_removes_it(
     kv_offload.reconcile(m, 1)
     local, _, _ = _deploy(monkeypatch, tmp_path)
     kv_offload.reconcile(local, 1)
-    assert calls == [("apply", "Deployment"), ("rollout", "status", f"deployment/{RDMA}-kv-pool"),
-                     ("delete", "deployment", f"{LOCAL}-kv-pool")]
+    assert calls == [("delete", "pvc", f"{RDMA}-kv-store"), ("apply", "Deployment"),
+                     ("rollout", "status", f"deployment/{RDMA}-kv-pool"),
+                     ("delete", "pvc", f"{LOCAL}-kv-store"), ("delete", "deployment", f"{LOCAL}-kv-pool")]
 
 
 def test_undeploy_removes_the_pool_daemon_of_a_kv_model_only(monkeypatch, tmp_path):
@@ -315,8 +327,8 @@ def test_undeploy_removes_the_pool_daemon_of_a_kv_model_only(monkeypatch, tmp_pa
         monkeypatch.setattr(cli.routing, "deregister", lambda m: None)
         monkeypatch.setattr(cli.routing, "litellm_deregister", lambda name: None)
         cli._remove(m, wait=False, timeout=0)
-    assert ("deployment", f"{RDMA}-kv-pool") in deleted
-    assert not any(kind == "deployment" for kind, name in deleted if "qwen" in name)
+    assert ("deployment", f"{RDMA}-kv-pool") in deleted and ("pvc", f"{RDMA}-kv-store") in deleted
+    assert not any(kind in ("deployment", "pvc") for kind, name in deleted if "qwen" in name)
 
 
 # ── Remote pool through an SR-IOV network (kv_offload.remote.network) ───────
@@ -372,6 +384,174 @@ def test_network_mode_lets_several_remote_pool_models_share_a_gpu_node(monkeypat
 def test_network_mode_refuses_an_address_another_model_holds(monkeypatch, tmp_path):
     taken = _pool("model-b-kv-pool", "gpu-node-2", "pool-node-2", 6000, network=True, client_ip="192.0.2.21")
     assert "already uses 192.0.2.21 on the RDMA network" in _errors(monkeypatch, tmp_path, remote=NETWORK, pools=[taken])
+
+
+# ── T3: the storage tier (kv_offload.storage) ───────────────────────────────
+
+PERSIST = MM / "runtimes" / "vllm-cuda-kvshrink" / "docker" / "kvshrink-persist.py"
+
+
+def _local_store(monkeypatch, tmp_path, **storage):
+    """The local model with a storage tier: model, manifest, and its PersistentVolumeClaim."""
+    monkeypatch.setenv("MM_CONFIG", str(_catalog(tmp_path)))
+    monkeypatch.setenv("MM_PLATFORM", "kubernetes")
+    monkeypatch.setenv("MM_LLMISVC_API_VERSION", "v1alpha2")
+    catalog = Catalog.load()
+    o = cli.Options()
+    m = config.resolve(catalog, LOCAL, o)
+    m.kv_offload = {**m.kv_offload, "storage": {"size_gb": 2000, **storage}}
+    kv_offload.apply(m, kv_offload.resolve(m, 1), 1)
+    doc = yaml.safe_load(renderer.manifest(m, catalog, o, {}, m.cpu, []))
+    return m, doc, yaml.safe_load(kv_offload.store_manifest(m))
+
+
+# Every storage_backend of the solutions repo: its class, or the cluster default (no storage_class).
+@pytest.mark.parametrize("storage_class", [None, "local-path", "nfs-csi", "ceph-block", "ceph-fs", "ontap-nas", "my.csi-class"])
+def test_local_pool_persists_to_a_claim_on_any_storage_class(monkeypatch, tmp_path, storage_class):
+    m, doc, pvc = _local_store(monkeypatch, tmp_path, **({"storage_class": storage_class} if storage_class else {}))
+    spec = doc["spec"]["template"]
+    c = spec["containers"][0]
+    env = _env(c)
+    assert pvc["metadata"]["name"] == f"{LOCAL}-kv-store" and pvc["spec"]["accessModes"] == ["ReadWriteOnce"]
+    assert pvc["spec"]["resources"]["requests"]["storage"] == "2000Gi"
+    assert pvc["spec"].get("storageClassName") == storage_class
+    assert pvc["metadata"]["labels"]["app.kubernetes.io/component"] == "kv-store"
+    assert {"name": "kv-store", "mountPath": "/kvstore"} in c["volumeMounts"]
+    assert {"name": "kv-store", "persistentVolumeClaim": {"claimName": f"{LOCAL}-kv-store"}} in spec["volumes"]
+    assert spec["securityContext"]["fsGroup"] == c["securityContext"]["runAsUser"] == 1000
+    assert (env["IAXL_CACHE_DIR"], env["KVSHRINK_PERSIST_INTERVAL_S"]) == ("/kvstore", "60")
+    assert m.memory == "328Gi"  # storage is not memory
+
+
+def test_remote_pool_persists_on_the_daemon_and_the_client_mounts_nothing(monkeypatch, tmp_path):
+    m, doc, pool = _deploy(monkeypatch, tmp_path, RDMA, storage={"size_gb": 4000, "persist_interval_s": 30})
+    client = doc["spec"]["template"]
+    assert "volumes" not in client or all(v["name"] != "kv-store" for v in client["volumes"])
+    assert "fsGroup" not in client["securityContext"] and "IAXL_CACHE_DIR" not in m.env
+    spec = pool["spec"]["template"]["spec"]
+    c = spec["containers"][0]
+    env = _env(c)
+    assert c["volumeMounts"] == [{"name": "kv-store", "mountPath": "/kvstore"}]
+    assert spec["volumes"] == [{"name": "kv-store", "persistentVolumeClaim": {"claimName": f"{RDMA}-kv-store"}}]
+    assert spec["securityContext"]["fsGroup"] == 1000
+    assert (env["IAXL_CACHE_DIR"], env["KVSHRINK_PERSIST_INTERVAL_S"], env["IAXL_API_CONTROLLER_PORT"]) == \
+        ("/kvstore", "30", "5571")
+
+
+def test_without_storage_nothing_is_mounted_or_persisted(monkeypatch, tmp_path):
+    m, doc, pool = _deploy(monkeypatch, tmp_path, RDMA)
+    spec = pool["spec"]["template"]["spec"]
+    assert "volumes" not in spec and "fsGroup" not in spec["securityContext"]
+    assert "KVSHRINK_PERSIST_INTERVAL_S" not in _env(spec["containers"][0])
+    _, local, _ = _deploy(monkeypatch, tmp_path)
+    assert "fsGroup" not in local["spec"]["template"]["securityContext"]
+
+
+@pytest.mark.parametrize("storage, message", [
+    ({"size_gb": 0}, "kv_offload.storage.size_gb must be a positive integer"),
+    ({"size_gb": 10, "storage_class": "Bad_Class"}, "storage_class must be a StorageClass name"),
+    ({"size_gb": 10, "persist_interval_s": 0}, "kv_offload.storage.persist_interval_s must be a positive integer"),
+    ("10Gi", "kv_offload.storage must be a mapping"),
+])
+def test_invalid_storage_aborts(monkeypatch, tmp_path, capsys, storage, message):
+    with pytest.raises(SystemExit):
+        _deploy(monkeypatch, tmp_path, LOCAL, storage=storage)
+    assert message in capsys.readouterr().err
+
+
+def _store_errors(monkeypatch, tmp_path, storage, **cluster) -> str:
+    m, _, _ = _deploy(monkeypatch, tmp_path, LOCAL, storage=storage)
+    _cluster(monkeypatch, **{"nodes": {}, **cluster})
+    return "\n".join(kv_offload.preflight(m, 1))
+
+
+def test_preflight_needs_the_named_storage_class_or_a_default_one(monkeypatch, tmp_path):
+    assert _store_errors(monkeypatch, tmp_path, {"size_gb": 10}) == ""
+    assert _store_errors(monkeypatch, tmp_path, {"size_gb": 10, "storage_class": "ceph-fs"}) == ""
+    assert "StorageClass ontap-nas (kv_offload.storage.storage_class) was not found." in _store_errors(
+        monkeypatch, tmp_path, {"size_gb": 10, "storage_class": "ontap-nas"})
+    assert "No default StorageClass for kv_offload.storage" in _store_errors(
+        monkeypatch, tmp_path, {"size_gb": 10}, classes={"local-path": False})
+
+
+def test_preflight_skips_the_storage_check_when_classes_cannot_be_read(monkeypatch, tmp_path, capsys):
+    assert _store_errors(monkeypatch, tmp_path, {"size_gb": 10}, classes=None) == ""
+    assert "skipping the KV storage check" in capsys.readouterr().err
+
+
+def test_reconcile_applies_the_claim_before_the_pool_daemon(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(k8s, "apply", lambda manifest, **kw: calls.append(("apply", yaml.safe_load(manifest)["kind"])))
+    monkeypatch.setattr(k8s, "delete", lambda *a, **kw: calls.append(("delete",) + a[:2]))
+    monkeypatch.setattr(k8s, "run", lambda *a, **kw: calls.append(a[:3]) or subprocess.CompletedProcess(a, 0, "", ""))
+    m, _, _ = _deploy(monkeypatch, tmp_path, RDMA, storage={"size_gb": 10})
+    kv_offload.reconcile(m, 1)
+    assert calls[:2] == [("apply", "PersistentVolumeClaim"), ("apply", "Deployment")]
+
+
+def test_dry_run_prints_the_claim_first(monkeypatch, tmp_path, capsys):
+    path = _catalog(tmp_path, storage={"size_gb": 10})
+    monkeypatch.setenv("MM_CONFIG", str(path))
+    monkeypatch.setenv("MM_PLATFORM", "kubernetes")
+    monkeypatch.setenv("MM_LLMISVC_API_VERSION", "v1alpha2")
+    cli.deploy(cli.Options(dry_run=True), RDMA)
+    docs = [d for d in yaml.safe_load_all("\n".join(
+        line for line in capsys.readouterr().out.splitlines() if not line.startswith("["))) if d]
+    assert [d["kind"] for d in docs] == ["PersistentVolumeClaim", "LLMInferenceService", "Deployment"]
+
+
+def _persist_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("kvshrink_persist", PERSIST)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_persist_asks_iaxl_to_persist_every_group(tmp_path):
+    import http.server
+    import threading
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            body = json.dumps({"persisted": 3, "bytes_written": 4096}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/v1/cache/persist"
+        result = _persist_module().persist_once(url, str(tmp_path), 100)
+    finally:
+        server.shutdown()
+    assert seen == [("/v1/cache/persist", {"count": 1_000_000})] and "'persisted': 3" in result
+
+
+def test_persist_skips_a_round_when_the_volume_is_nearly_full(monkeypatch, tmp_path):
+    module = _persist_module()
+    monkeypatch.setattr(module.shutil, "disk_usage", lambda path: type("U", (), {"total": 100, "used": 95, "free": 5}))
+    assert module.persist_once("http://127.0.0.1:9/never-called", str(tmp_path), 90) == f"skipped: {tmp_path} is 95% full"
+
+
+def test_entrypoint_starts_the_persist_loop_only_with_a_storage_tier(host):
+    marker = host / "persist-started"
+    fake = host / "fake-persist.py"
+    fake.write_text(f"import os\nopen({str(marker)!r}, 'w').write(os.environ['KVSHRINK_PERSIST_INTERVAL_S'])\n")
+    assert _entry(host, "0-7", KVSHRINK_PERSIST=str(fake)).returncode == 0 and not marker.exists()
+    assert _entry(host, "0-7", KVSHRINK_PERSIST=str(fake), KVSHRINK_PERSIST_INTERVAL_S="60").returncode == 0
+    for _ in range(50):
+        if marker.exists():
+            break
+        time.sleep(0.1)
+    assert marker.read_text() == "60"
 
 
 # ── The image's entrypoint wrapper ───────────────────────────────────────────

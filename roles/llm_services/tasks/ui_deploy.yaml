@@ -264,6 +264,10 @@
         - apiGroups: [""]
           resources: [pods, pods/log, persistentvolumeclaims, services]
           verbs: [get, list, watch]
+        # The storage tier of a KV-offload model (<model>-kv-store).
+        - apiGroups: [""]
+          resources: [persistentvolumeclaims]
+          verbs: [create, update, patch, delete]
     - apiVersion: rbac.authorization.k8s.io/v1
       kind: RoleBinding
       metadata: {name: model-manager, namespace: "{{ llm_services_namespace }}"}
@@ -295,9 +299,10 @@
         - apiGroups: [topology.node.k8s.io]
           resources: [noderesourcetopologies]
           verbs: [get, list]
+        # list: the KV-offload pre-flight looks for the default StorageClass.
         - apiGroups: [storage.k8s.io]
           resources: [storageclasses]
-          verbs: [get]
+          verbs: [get, list]
         - apiGroups: [serving.kserve.io]
           resources: [clusterservingruntimes, llminferenceservices, inferenceservices]
           verbs: [get, list]

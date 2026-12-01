@@ -23,7 +23,7 @@ models:              # 2. The models you can deploy — one entry per model
   model_id: Qwen/Qwen3-0.6B     # the Hugging Face repo to pull
   category: llm                 # workload type → sensible CPU/memory/flags
   servers:                      # which engine + versions this model may use
-    vllm: { versions: ["0.24.0", "0.19.1"], default: "0.24.0" }
+    vllm: { versions: ["0.33.0", "0.28.0"], default: "0.28.0" }
 
 runtimes:            # 3. The engines themselves — images, versions, shared settings
   intel-inference-microservices: { ... }
@@ -149,7 +149,7 @@ Two equivalent forms, depending on how much control you want:
   model_id: Qwen/Qwen3-0.6B
   category: llm
   servers:
-    vllm: { versions: ["0.24.0", "0.19.1"], default: "0.24.0" }
+    vllm: { versions: ["0.33.0", "0.28.0"], default: "0.28.0" }
   default_server: vllm
 
 # Shorthand: one server, optionally pinned to a version — no allow-list
@@ -157,7 +157,7 @@ Two equivalent forms, depending on how much control you want:
   model_id: casperhansen/llama-3-8b-instruct-awq
   category: llm
   runtime: vllm
-  server_version: "0.24.0"
+  server_version: "0.28.0"
 ```
 
 With the `servers:` form, a deploy that asks for a version *not* in the list is

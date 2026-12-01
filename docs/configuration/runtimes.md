@@ -102,6 +102,8 @@ runtimes:
         image: "docker.io/vllm/vllm-openai-cpu:v0.33.0"
       "0.28.0":
         image: "docker.io/vllm/vllm-openai-cpu:v0.28.0"
+      "0.19.1":
+        image: "docker.io/vllm/vllm-openai-cpu:v0.19.1"
         # optional env:/args: DELTAS on top of the common env and category args
     categories:
       llm:    { defaults: { cpu: 8,  memory: "16Gi", kv_cache_gb: 8 } }

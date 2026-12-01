@@ -707,6 +707,10 @@ def test_openshift_additional_args_are_sized(hub, monkeypatch):
     assert tp == 2 and round(s.weights_gib, 2) == 29.92  # bf16 weights served as float32
 
 
+def test_version_0191_takes_the_category_kv(hub):
+    assert _sized("qwen3-0-6b", "--server", "vllm", "--server-version", "0.19.1")[3]["VLLM_CPU_KVCACHE_SPACE"] == "8"
+
+
 @pytest.mark.parametrize("memory, needed, env, aborts", [
     ("64Gi", 101, {}, True),                         # tp 2 with a tp 1 KV: OOM at load
     ("64Gi", 101, {"MM_PREFLIGHT": "warn"}, False),

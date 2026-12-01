@@ -90,12 +90,12 @@ engine. This lets you upgrade deliberately, or A/B two versions side by side.
 # Use the model's default server and version (from the catalog)
 ./model-manager deploy qwen3-0-6b --wait
 
-# Choose a specific engine version
-./model-manager deploy qwen3-0-6b --server-version 0.33.0 --wait
+# Choose an engine and a specific version (vLLM 0.28.0 is its default)
+./model-manager deploy qwen3-0-6b --server vllm --server-version 0.28.0 --wait
 
-# Run two versions at the same time, under different names
-./model-manager deploy qwen3-0-6b --server-version 0.28.0 --as qwen3-v28 --wait
-./model-manager deploy qwen3-0-6b --server-version 0.33.0 --as qwen3-v33 --wait
+# Run two versions at the same time, under different names (0.33.0 is opt-in)
+./model-manager deploy qwen3-0-6b --server vllm --server-version 0.28.0 --as qwen3-v28 --wait
+./model-manager deploy qwen3-0-6b --server vllm --server-version 0.33.0 --as qwen3-v33 --wait
 ```
 
 The catalog decides which versions a model is *allowed* to use — asking for one that

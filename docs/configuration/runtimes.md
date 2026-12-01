@@ -96,11 +96,11 @@ runtimes:
     default_version: "0.28.0"
     env: { ... }                 # applied to every vLLM pod
     versions:
-      "0.33.0":                  # its KV check counts page cache as used: large models can fail
-        image: "docker.io/vllm/vllm-openai-cpu:v0.33.0"
-      "0.28.0":
+      "0.28.0":                  # the default
         image: "docker.io/vllm/vllm-openai-cpu:v0.28.0"
-      "0.19.1":
+      "0.33.0":                  # opt-in: its KV check counts page cache as used, large models can fail
+        image: "docker.io/vllm/vllm-openai-cpu:v0.33.0"
+      "0.19.1":                  # opt-in, compatibility only: vLLM advisories fixed in 0.31+
         image: "docker.io/vllm/vllm-openai-cpu:v0.19.1"
         # optional env:/args: DELTAS on top of the common env and category args
     categories:

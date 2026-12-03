@@ -15,6 +15,7 @@
 # flags, model-manager annotations, CPU request doubling) is auto-derived.
 #
 #   nri-balloons    (default) NRI balloons resource policy — NUMA-aware pinning
+#   cpu-pinning-operator  the same plugin, run by intel/cpu-pinning-operator
 #   kubelet-static  kubelet static CPU manager (Guaranteed QoS pinning)
 #   best-effort     no pinning, standard scheduler
 kubernetes_cpu_policy: "nri-balloons"

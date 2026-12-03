@@ -22,7 +22,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import cli, config, download, k8s, policy, renderer  # noqa: E402
 from core.config import Catalog, Model  # noqa: E402
-from test_parity import (BE, DOWNLOAD, GOLDEN, HF_EXCLUDE_DEV, MM, NO_LITELLM_URL, NRI, POOL,  # noqa: E402
+from test_parity import (BE, DOWNLOAD, GOLDEN, HF_EXCLUDE_DEV, MM, NO_LITELLM_URL, NRI, POOL, ROOMY,  # noqa: E402
                          _ready, case, run)
 from test_units import _quiet_deploy  # noqa: E402
 
@@ -548,3 +548,13 @@ if __name__ == "__main__":
         for p in GPU_CASES:
             (GOLDEN / f"{p.id}.txt").write_text(run(legacy, p.values[0], Path(d)))
             print(f"wrote {p.id}")
+
+
+@pytest.mark.parametrize("cpu_policy, pinned", [("cpu-pinning-operator", True), ("nri-balloons", False)])
+def test_only_the_cpu_pinning_operator_gives_a_gpu_pod_a_cpu_limit(cpu_policy, pinned, tmp_path):
+    c = {"args": ("deploy", "qwen3-0-6b-cuda", "--dry-run"), "env": {"MM_CPU_POLICY": cpu_policy},
+         "k8s": ROOMY, "catalog": None}
+    out = run(MM / "model-manager", c, tmp_path)
+    limits = re.search(r"^          limits:\n((?:            .*\n)+)", out, re.M).group(1)
+    assert ('cpu: "' in limits) is pinned
+    assert ("cpu-policy.model-manager.io/type: cpu-pinning-operator" in out) is pinned

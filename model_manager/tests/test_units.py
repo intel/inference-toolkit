@@ -217,13 +217,34 @@ def test_retired_reconciler_does_not_register(monkeypatch, tmp_path, retire):
     monkeypatch.setenv("MM_RECONCILE_LOG_DIR", str(tmp_path))
     m = Model(name="m", namespace="n", kind="LLMInferenceService")
     assert cli._spawn_reconciler(m, 5)[1]
-    if retire:  # a --wait deploy or undeploy of m
-        cli._retire_reconciler(m)
     monkeypatch.setattr(cli.sys, "stdout", os.fdopen(held[0], "w"))  # the reconciler's stdout is its log
     monkeypatch.setattr(cli, "workload_ready", lambda _: "True")
     monkeypatch.setattr(cli, "on_ready", registered.append)
-    cli.reconcile(cli.parse_args(["_reconcile", "m", "n", "LLMInferenceService"]), "")
+
+    def reconciler():  # its next look, then it exits and releases the lock
+        cli.reconcile(cli.parse_args(["_reconcile", "m", "n", "LLMInferenceService"]), "")
+        cli.sys.stdout.close()
+
+    if retire:  # a --wait deploy or undeploy of m waits for it
+        monkeypatch.setattr(cli.time, "sleep", lambda _: reconciler())
+        cli._retire_reconciler(m)
+        assert not (tmp_path / "model-manager-reconcile-m.log").exists()
+    else:
+        reconciler()
     assert len(registered) == (0 if retire else 1)
+
+
+def test_retire_waits_for_a_registering_reconciler(monkeypatch, tmp_path):
+    held, order = [], []
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, stdout, **k: held.append(os.dup(stdout.fileno())))
+    monkeypatch.setenv("MM_RECONCILE_LOG_DIR", str(tmp_path))
+    m = Model(name="m", namespace="n", kind="LLMInferenceService")
+    assert cli._spawn_reconciler(m, 5)[1]
+    # already in on_ready: it registers, then exits
+    monkeypatch.setattr(cli.time, "sleep", lambda _: held and (order.append("registered"), os.close(held.pop())))
+    cli._retire_reconciler(m)
+    order.append("retired")
+    assert order == ["registered", "retired"]
 
 
 def test_retire_keeps_a_finished_reconcilers_log(monkeypatch, tmp_path):

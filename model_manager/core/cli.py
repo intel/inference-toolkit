@@ -364,8 +364,9 @@ def _reconcile_log(name: str) -> Path:
     return Path(os.environ.get("MM_RECONCILE_LOG_DIR") or tempfile.gettempdir()) / f"model-manager-reconcile-{name}.log"
 
 
-def _retire_reconciler(m: Model) -> None:
-    """Stop a waiting reconciler of m from registering it: a --wait deploy or undeploy takes over."""
+def _retire_reconciler(m: Model, timeout: int = 180) -> None:
+    """Stop a reconciler of m and wait until it exits (it may be registering m): a --wait deploy or undeploy
+    takes over."""
     log = _reconcile_log(m.name)
     try:
         fd = os.open(log, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -373,8 +374,18 @@ def _retire_reconciler(m: Model) -> None:
         return
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
     except BlockingIOError:  # still running: it stops once its log is gone
         log.unlink(missing_ok=True)
+        info(f"Stopping the background reconciler of {m.name}...")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            time.sleep(1)
+            try:
+                return fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+        warn(f"The background reconciler of {m.name} is still running after {timeout}s; continuing.")
     finally:
         os.close(fd)
 

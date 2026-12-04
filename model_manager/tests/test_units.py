@@ -137,6 +137,17 @@ def test_hf_token_only_on_stdin(kubectl, monkeypatch):
     assert any(stdin == "hf_secret" for _, stdin in kubectl)
 
 
+@pytest.mark.parametrize("argv, token, served", [((), "hf_secret", True), ((), "", False),
+                                                 (("--server", "vllm"), "hf_secret", False)])
+def test_hf_token_reaches_iim_serving_pod(monkeypatch, argv, token, served):
+    monkeypatch.setenv("HF_TOKEN", token)
+    _, doc = _render(monkeypatch, "llama-3-2-3b", *argv)
+    envs = [e for c in doc["spec"]["template"]["containers"] for e in c.get("env") or [] if e["name"] == "HF_TOKEN"]
+    assert envs == ([{"name": "HF_TOKEN", "valueFrom": {"secretKeyRef": {"name": "hf-token", "key": "token"}}}]
+                    if served else [])
+    assert "hf_secret" not in json.dumps(doc)
+
+
 def test_litellm_key_only_on_stdin(kubectl, monkeypatch):
     monkeypatch.setattr(routing, "_litellm_key", lambda: "sk-master")
     routing._litellm("GET", "http://litellm/model/info")
@@ -197,6 +208,29 @@ def test_one_reconciler_per_model(monkeypatch, tmp_path):
     assert len(held) == 1
     os.close(held[0])
     assert cli._spawn_reconciler(m, 5)[1]  # lock released once the reconciler exits
+
+
+@pytest.mark.parametrize("retire", [False, True])
+def test_retired_reconciler_does_not_register(monkeypatch, tmp_path, retire):
+    held, registered = [], []
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, stdout, **k: held.append(os.dup(stdout.fileno())))
+    monkeypatch.setenv("MM_RECONCILE_LOG_DIR", str(tmp_path))
+    m = Model(name="m", namespace="n", kind="LLMInferenceService")
+    assert cli._spawn_reconciler(m, 5)[1]
+    if retire:  # a --wait deploy or undeploy of m
+        cli._retire_reconciler(m)
+    monkeypatch.setattr(cli.sys, "stdout", os.fdopen(held[0], "w"))  # the reconciler's stdout is its log
+    monkeypatch.setattr(cli, "workload_ready", lambda _: "True")
+    monkeypatch.setattr(cli, "on_ready", registered.append)
+    cli.reconcile(cli.parse_args(["_reconcile", "m", "n", "LLMInferenceService"]), "")
+    assert len(registered) == (0 if retire else 1)
+
+
+def test_retire_keeps_a_finished_reconcilers_log(monkeypatch, tmp_path):
+    monkeypatch.setenv("MM_RECONCILE_LOG_DIR", str(tmp_path))
+    (tmp_path / "model-manager-reconcile-m.log").write_text("done\n")  # no reconciler holds its lock
+    cli._retire_reconciler(Model(name="m", namespace="n"))
+    assert (tmp_path / "model-manager-reconcile-m.log").exists()
 
 
 def test_proxy_precedence(monkeypatch, tmp_path):
@@ -386,6 +420,19 @@ def test_litellm_register_payload(monkeypatch, category, runtime, provider_model
     assert url == "http://litellm/model/new"
     assert payload["litellm_params"]["model"] == provider_model
     assert payload.get("model_info") == ({"mode": mode} if mode else None)
+
+
+def test_litellm_register_rereads_instead_of_adding_twice(monkeypatch):
+    sent, listed = [], iter([[], [], ["id"]])  # a proxy worker that has not picked the new entry up yet
+    monkeypatch.setattr(routing, "litellm_enabled", lambda: True)
+    monkeypatch.setattr(routing, "_litellm_base", lambda: "http://litellm")
+    monkeypatch.setattr(routing, "litellm_deregister", lambda name: None)
+    monkeypatch.setattr(routing, "_internal_url", lambda m: "http://backend/v1")
+    monkeypatch.setattr(routing, "_litellm_ids", lambda name, base: next(listed))
+    monkeypatch.setattr(routing, "_litellm", lambda method, url, payload=None: sent.append(url) or "{}")
+    monkeypatch.setattr(routing.time, "sleep", lambda _: None)
+    routing.litellm_register(Model(name="m", namespace="n", category="llm", runtime="vllm", rt=RT["vllm"]))
+    assert sent == ["http://litellm/model/new"]
 
 
 FIXTURE_CATALOG = Path(__file__).resolve().parent / "fixtures" / "models.yaml"

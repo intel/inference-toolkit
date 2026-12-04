@@ -342,7 +342,7 @@ def _spawn_reconciler(m: Model, timeout: int) -> tuple[Path, bool]:
     model finds it running and starts none (two would race on LiteLLM deregister/register).
     Returns the log path and whether a reconciler was started.
     """
-    log = Path(os.environ.get("MM_RECONCILE_LOG_DIR") or tempfile.gettempdir()) / f"model-manager-reconcile-{m.name}.log"
+    log = _reconcile_log(m.name)
     try:  # O_NOFOLLOW: never write through a symlink planted at this predictable path
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     except OSError as e:
@@ -358,6 +358,33 @@ def _spawn_reconciler(m: Model, timeout: int) -> tuple[Path, bool]:
                           "--wait-timeout", str(timeout)], stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                          start_new_session=True)
     return log, True
+
+
+def _reconcile_log(name: str) -> Path:
+    return Path(os.environ.get("MM_RECONCILE_LOG_DIR") or tempfile.gettempdir()) / f"model-manager-reconcile-{name}.log"
+
+
+def _retire_reconciler(m: Model) -> None:
+    """Stop a waiting reconciler of m from registering it: a --wait deploy or undeploy takes over."""
+    log = _reconcile_log(m.name)
+    try:
+        fd = os.open(log, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:  # still running: it stops once its log is gone
+        log.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+
+
+def _retired(name: str, own: os.stat_result) -> bool:
+    try:
+        st = os.stat(_reconcile_log(name))
+    except OSError:
+        return True
+    return (st.st_dev, st.st_ino) != (own.st_dev, own.st_ino)
 
 
 def _check_gpu(m: Model) -> None:
@@ -633,6 +660,7 @@ def deploy(o: Options, target: str) -> None:
 
     timeout = int(o.wait_timeout or text(pick(m.rt, "wait_timeout")) or 900)  # model load + warmup is slow
     if o.wait:
+        _retire_reconciler(m)  # this deploy registers m itself
         info(f"Waiting for {m.name} to become Ready (timeout: {timeout}s)...")
         problem = _wait_ready(m, timeout)
         if not problem:
@@ -642,6 +670,7 @@ def deploy(o: Options, target: str) -> None:
     else:
         time.sleep(3)
         if workload_ready(m) == "True":
+            _retire_reconciler(m)
             on_ready(m)
         else:
             log, started = _spawn_reconciler(m, timeout)
@@ -676,10 +705,13 @@ def reconcile(o: Options, target: str) -> None:
     """Internal: run detached by a no-wait deploy (see _spawn_reconciler)."""
     _, name, namespace, kind = (o.positional + ["", "", ""])[:4]
     m, timeout = Model(name=name, namespace=namespace, kind=kind), int(o.wait_timeout or 900)
+    own = os.fstat(sys.stdout.fileno())  # its log; _retire_reconciler unlinks it
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if _retired(name, own):
+            return None
         if workload_ready(m) == "True":
-            return on_ready(m)
+            return None if _retired(name, own) else on_ready(m)
         time.sleep(10)
     warn(f"{name} not Ready within {timeout}s — gave up before reconciling routing.")
     warn(f"  Reconcile with: ./model-manager deploy {name}")
@@ -798,6 +830,7 @@ def undeploy(o: Options, target: str) -> None:
 
 def _remove(m: Model, wait: bool, timeout: int) -> None:
     """Delete m, its chat template and routes; with `wait`, until its pods are gone."""
+    _retire_reconciler(m)
     k8s.delete(m.kind, m.name, m.namespace)
     k8s.delete("configmap", f"{m.name}-chat-template", m.namespace, quiet=True)
     routing.deregister(m)

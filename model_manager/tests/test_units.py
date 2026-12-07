@@ -137,15 +137,39 @@ def test_hf_token_only_on_stdin(kubectl, monkeypatch):
     assert any(stdin == "hf_secret" for _, stdin in kubectl)
 
 
-@pytest.mark.parametrize("argv, token, served", [((), "hf_secret", True), ((), "", False),
-                                                 (("--server", "vllm"), "hf_secret", False)])
-def test_hf_token_reaches_iim_serving_pod(monkeypatch, argv, token, served):
+@pytest.mark.parametrize("argv, gated, token, served", [
+    (("llama-3-2-3b",), True, "hf_secret", True),       # gated on IIM: its launcher needs the token
+    (("qwen3-0-6b",), False, "hf_secret", False),       # not gated: the token stays out of the pod
+    (("llama-3-2-3b",), True, "", False),
+    (("llama-3-2-3b", "--server", "vllm"), True, "hf_secret", False),
+])
+def test_hf_token_only_in_gated_iim_serving_pods(monkeypatch, argv, gated, token, served):
     monkeypatch.setenv("HF_TOKEN", token)
-    _, doc = _render(monkeypatch, "llama-3-2-3b", *argv)
+    _, doc = _render(monkeypatch, *argv, gated=gated)
     envs = [e for c in doc["spec"]["template"]["containers"] for e in c.get("env") or [] if e["name"] == "HF_TOKEN"]
     assert envs == ([{"name": "HF_TOKEN", "valueFrom": {"secretKeyRef": {"name": "hf-token", "key": "token"}}}]
                     if served else [])
     assert "hf_secret" not in json.dumps(doc)
+
+
+def test_openvino_keeps_the_token_ungated(monkeypatch):  # OVMS downloads inside its pod
+    monkeypatch.setenv("HF_TOKEN", "hf_secret")
+    _, doc = _render(monkeypatch, "qwen3-5-2b-ovms")
+    assert '"name": "HF_TOKEN"' in json.dumps(doc) and "hf_secret" not in json.dumps(doc)
+
+
+@pytest.mark.parametrize("runtime, info, token, gated", [
+    ("intel-inference-microservices", {"gated": "manual"}, "hf_secret", True),
+    ("intel-inference-microservices", {"gated": False}, "hf_secret", False),
+    ("intel-inference-microservices", {}, "hf_secret", False),         # Hub unreachable
+    ("intel-inference-microservices", {"gated": "manual"}, "", False),
+    ("vllm", {"gated": "manual"}, "hf_secret", False),
+])
+def test_iim_gated_from_the_hub(monkeypatch, runtime, info, token, gated):
+    monkeypatch.setenv("HF_TOKEN", token)
+    monkeypatch.setattr(cli, "hf_model_info", lambda repo, proxy, blobs=True, token=None: info)
+    m = Model(name="m", namespace="n", model_id="org/m", runtime=runtime)
+    assert cli._iim_gated(m, Catalog(cli.MM_DIR / "models.yaml")) is gated
 
 
 def test_litellm_key_only_on_stdin(kubectl, monkeypatch):
@@ -767,7 +791,7 @@ def test_router_ip_node_fallback_needs_host_network(monkeypatch, host_network, w
 
 # ── Autoscaling (KEDA) ────────────────────────────────────────────────────────
 
-def _render(monkeypatch, *argv, catalog=None):
+def _render(monkeypatch, *argv, catalog=None, gated=False):
     import yaml
     from core import renderer
     monkeypatch.setenv("MM_PLATFORM", "kubernetes")
@@ -776,6 +800,7 @@ def _render(monkeypatch, *argv, catalog=None):
     cat = Catalog(catalog or cli.MM_DIR / "models.yaml")
     m = config.resolve(cat, o.positional[1] if len(o.positional) > 1 else "", o)
     config.resolve_autoscaling(m, o)
+    m.gated = gated
     return m, yaml.safe_load(renderer.manifest(m, cat, o, {}, m.cpu, []))
 
 

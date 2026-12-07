@@ -16,8 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, k8s, platform, renderer, routing, sizer
-from .config import (MM_DIR, Catalog, Model, Sizing, hf_config, hf_weight_bytes, hub_unreachable, is_uint, mm_path,
-                     pick, resolve, resolve_autoscaling, runtime_alias, text, truthy)
+from .config import (MM_DIR, Catalog, Model, Sizing, hf_config, hf_model_info, hf_weight_bytes, hub_unreachable,
+                     is_uint, mm_path, pick, resolve, resolve_autoscaling, runtime_alias, text, truthy)
 from .download import download_weights
 from .policy import (ANN, GpuRuntime, mem_bytes, memory_gate, preflight_gate, resolve_auto_cpu, resolve_policy,
                      whole_cpus)
@@ -390,6 +390,13 @@ def _retire_reconciler(m: Model, timeout: int = 180) -> None:
         os.close(fd)
 
 
+def _iim_gated(m: Model, catalog: Catalog) -> bool:
+    """A gated repo on the IIM launcher, which then needs HF_TOKEN in its pod (the download reuses the Hub lookup)."""
+    token = os.environ.get("HF_TOKEN", "")
+    return bool(token and m.runtime == "intel-inference-microservices"
+                and pick(hf_model_info(m.model_id, catalog.https_proxy, token=token), "gated"))
+
+
 def _retired(name: str, own: os.stat_result) -> bool:
     try:
         st = os.stat(_reconcile_log(name))
@@ -610,6 +617,7 @@ def deploy(o: Options, target: str) -> None:
     resolve_auto_cpu(policy, m, tp)
     policy.prepare(m)
     annotations, cpu = policy.annotations(m, tp)
+    m.gated = _iim_gated(m, catalog)
     manifest = renderer.manifest(m, catalog, o, annotations, cpu, cli_args)
     if o.dry_run:
         return print(manifest, end="")

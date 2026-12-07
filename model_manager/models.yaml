@@ -328,7 +328,7 @@ models:
             --enable-auto-tool-choice, --tool-call-parser, qwen3_coder, --reasoning-parser, nemotron_v3 ]
     autodeploy: false
 
-  # ── KV-cache offload (runtime: vllm-cuda-kvshrink): see docs/customize/kv-offload.md ──
+  # ── KV-cache offload (runtime: vllm-cuda-kvshrink): see docs/configuration/kv-offload.md ──
 
   # Nemotron Mini 4B on 1 NVIDIA GPU; KV cache spilled to a 256 GiB DDR pool in the pod, CPU compression.
   - name: nemotron-mini-4b-kvshrink
@@ -466,7 +466,7 @@ runtimes:
 
   # ── vLLM (NVIDIA GPU / CUDA) with KVShrink KV-cache offload ─────────────────
   # vllm-cuda with IAXL built in; plumbing in runtimes/vllm-cuda-kvshrink/values.yaml,
-  # guide in docs/customize/kv-offload.md. No public image: build
+  # guide in docs/configuration/kv-offload.md. No public image: build
   # runtimes/vllm-cuda-kvshrink/docker, push it, and set its image below. IAXL and vLLM
   # must be a matched pair: IAXL main 556c832 targets vLLM 0.29.0.
   vllm-cuda-kvshrink:

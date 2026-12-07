@@ -4,7 +4,7 @@
 # vllm-cuda with IAXL (intel/intel-accel-for-llm) built into the image (docker/ here): vLLM spills KV-cache
 # blocks from GPU memory into a DDR pool, in the pod or in a pool daemon on another node over RDMA. Deploy
 # config (image, env, category args) lives in models.yaml → runtimes.vllm-cuda-kvshrink; each model sets its
-# pool in kv_offload: (docs/customize/kv-offload.md).
+# pool in kv_offload: (docs/configuration/kv-offload.md).
 #
 # Plumbing keys: see runtimes/vllm-cuda/values.yaml, plus
 #   container   the image's entrypoint wrapper (CPU pinning from the pod's own cpuset, then `vllm serve`)

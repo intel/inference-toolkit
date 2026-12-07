@@ -1,5 +1,5 @@
 """KV-cache offload (KVShrink / IAXL): the model's DDR pool, in its own pod or in a pool daemon on another node that the
-vLLM pod reaches over RDMA. See docs/customize/kv-offload.md."""
+vLLM pod reaches over RDMA. See docs/configuration/kv-offload.md."""
 from __future__ import annotations
 
 import ipaddress

@@ -21,7 +21,7 @@ memory, and in remote mode creates, waits for and removes the `<model>-kv-pool` 
 |---|---|---|
 | GPU node | NVIDIA GPU, `nvidia.com/gpu` advertised | the same, plus an RDMA NIC |
 | Pool node | — | RDMA NIC that routes to the GPU node's; for QAT/IAA, Intel QAT (in-tree `qat_4xxx`, Linux 6.0+) and IAA with PASID enabled |
-| Platform components | — | `accel_device_plugins` with `rdma` on both nodes (`rdma/hca`) and, for QAT/IAA, `qat`/`iaa` on the pool node (`qat.intel.com/dc`, `iaa.intel.com/wq-user-shared`) — see the solutions repo's `docs/deploy/install_platform.md` |
+| Platform components | — | `accel_device_plugins` with `rdma` on both nodes (`rdma/hca`) and, for QAT/IAA, `qat`/`iaa` on the pool node (`qat.intel.com/dc`, `iaa.intel.com/wq-user-shared`) — see Toolkit Manager's `docs/deployment/install-platform.md` |
 | Namespace | any | no `baseline`/`restricted` Pod Security enforcement: the pool daemon (and, without `remote.network`, the vLLM pod) runs on the host network, because UCX binds the NIC that owns the RDMA IP. With `enforce_pss: true`, deploy the model to another namespace |
 | Container runtime | memlock unlimited (kubespray's default `containerd_limit_mem_lock: infinity`) | the same; for QAT/IAA, `device_ownership_from_security_context: true` (kubespray `containerd_extra_runtime_args`) so the non-root daemon can open the VFs and work queues |
 

@@ -405,7 +405,7 @@ def _local_store(monkeypatch, tmp_path, **storage):
     return m, doc, yaml.safe_load(kv_offload.store_manifest(m))
 
 
-# Every storage_backend of the solutions repo: its class, or the cluster default (no storage_class).
+# Every storage_backend of Toolkit Manager: its class, or the cluster default (no storage_class).
 @pytest.mark.parametrize("storage_class", [None, "local-path", "nfs-csi", "ceph-block", "ceph-fs", "ontap-nas", "my.csi-class"])
 def test_local_pool_persists_to_a_claim_on_any_storage_class(monkeypatch, tmp_path, storage_class):
     m, doc, pvc = _local_store(monkeypatch, tmp_path, **({"storage_class": storage_class} if storage_class else {}))

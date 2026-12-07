@@ -374,9 +374,9 @@ models:
 
 runtimes:
 
-  # IIM launcher (python -m inference_runtime.cli serve); plumbing in runtimes/iims.
+  # Intel® Inference Microservices launcher (python -m inference_runtime.cli serve); plumbing in runtimes/iims.
   iims:
-    image: "docker.io/intel/inference-xeon-base:0.1.0"   # models without their own IIM image
+    image: "docker.io/intel/inference-xeon-base:0.1.0"   # models without their own Intel® Inference Microservices image
     categories:
       llm:
         args: [ --max-model-len, auto ]

@@ -176,6 +176,42 @@ def test_remote_pool_needs_the_gpu_node_and_a_kv_runtime_needs_a_pool(monkeypatc
     assert "needs node:" in err and "pool_gb must be a positive integer" in err
 
 
+@pytest.mark.parametrize("replicas, min_replicas, max_replicas, asked", [
+    ("2", "", "", "2 replicas"),
+    ("1", "1", "3", "autoscaling (1-3 replicas)"),
+    ("1", "", "4", "autoscaling (1-4 replicas)"),
+])
+def test_remote_pool_refuses_more_than_one_replica(monkeypatch, tmp_path, capsys, replicas, min_replicas,
+                                                   max_replicas, asked):
+    """IAXL's pool daemon takes one client and every replica connects to the same daemon and port."""
+    monkeypatch.setenv("MM_CONFIG", str(_catalog(tmp_path)))
+    m = config.resolve(Catalog.load(), RDMA, cli.Options())
+    m.replicas, m.min_replicas, m.max_replicas = replicas, min_replicas, max_replicas
+    with pytest.raises(SystemExit):
+        kv_offload.resolve(m, 1)
+    err = capsys.readouterr().err
+    assert "a remote KV pool serves one vLLM instance" in err and asked in err
+
+
+def test_one_remote_replica_and_local_replicas_resolve(monkeypatch, tmp_path):
+    monkeypatch.setenv("MM_CONFIG", str(_catalog(tmp_path)))
+    catalog = Catalog.load()
+    remote = config.resolve(catalog, RDMA, cli.Options())
+    remote.replicas, remote.min_replicas, remote.max_replicas = "1", "1", "1"  # a range that does not scale
+    assert kv_offload.resolve(remote, 1).remote
+    local = config.resolve(catalog, LOCAL, cli.Options())
+    local.replicas, local.min_replicas, local.max_replicas = "3", "1", "5"   # each replica holds its own pool
+    assert not kv_offload.resolve(local, 1).remote
+
+
+def test_dry_run_refuses_remote_pool_replicas(tmp_path):
+    """The guard runs before --dry-run returns, so the manifests are never printed."""
+    case = {**_golden_case(tmp_path), "args": ("deploy", RDMA, "--replicas", "2", "--dry-run")}
+    out = run(MM / "model-manager", case, tmp_path)
+    assert out.startswith("# rc: 1\n") and "kind: LLMInferenceService" not in out
+    assert "a remote KV pool serves one vLLM instance" in out and "2 replicas" in out
+
+
 def test_kv_offload_on_another_runtime_aborts(monkeypatch, capsys):
     monkeypatch.setenv("MM_CONFIG", str(MM / "models.yaml"))
     m = config.resolve(Catalog.load(), "qwen3-0-6b-cuda", cli.Options())

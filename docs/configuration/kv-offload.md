@@ -171,6 +171,40 @@ kv_offload:
 
 Leave the OS and other pods their share: on a 512 GiB node, a 256–400 GiB pool is typical.
 
+## Replicas
+
+A local pool scales like any model: every replica holds its own pool in its own pod, so `replicas:` and
+autoscaling work, and each replica requests `memory + (pool_gb + scratch_gb) × TP` on a GPU node. The replicas do
+not share cached prefixes; prefix-aware routing (`epp`) sends a repeated prefix back to the replica that holds it.
+
+A remote pool serves **one** vLLM instance. model-manager refuses a remote-pool model with `replicas` above 1 or with
+autoscaling, before anything is applied (`--dry-run` included):
+
+```text
+Model 'my-model': a remote KV pool serves one vLLM instance, so 2 replicas would leave all but one replica unable
+to register with the pool daemon (IAXL refuses a second client). ...
+```
+
+Why more replicas cannot work:
+
+- **The daemon takes one client.** Each of its rank processes holds a single store, created from the KV caches of the
+  first vLLM worker that registers, and refuses the next: `RuntimeError: kv_caches already registered`
+  (`iaxl/remote_pool/rpc.py`). Its RDMA peers are named by rank only (`client0`, `daemon0`, …), with no instance
+  identity to tell two vLLM pods apart.
+- **The pool is not shared memory.** Each rank keeps its own DDR pool, LRU and database, in its own process, with
+  no shared memory between processes (IAXL `doc/design/eviction.md`), so a second vLLM cannot attach to it either.
+- **Every replica has the same address.** The replicas of an `LLMInferenceService` come from one pod spec, so they
+  all carry the same `IAXL_RDMA_DAEMON_NIC_IPS` and `IAXL_RDMA_DAEMON_PORT` and connect to the same daemon: the
+  first starts and the others fail at registration. Pods get random names, not ordinals, so there is no stable
+  way to give each replica a daemon of its own.
+- **On the host network**, replicas pinned to the same GPU node also collide on vLLM's port 8000 (above).
+
+For more than one instance with a remote pool, deploy separate models (`my-model-0`, `my-model-1`, …), each with its
+own daemon and `remote.port` block (and, on the host network, its own GPU node, or `remote.network` with its own
+`client_ip`), and balance between their endpoints in front of them. Several daemons can share a pool node, each
+reserving its full `(pool_gb + scratch_gb + daemon_overhead_gb) × TP`: the pools do not share memory, so ten
+200 GiB pools need 2,400 GiB on the node, not 1 TB.
+
 ## Measured
 
 B300 GPU node → Xeon 6980P pool node (8 QAT, 8 IAA) over 400G RoCE, Nemotron-Mini-4B (TP 1), IAXL `556c832` on
@@ -192,9 +226,8 @@ Compression buys pool capacity, not bandwidth; QAT/IAA are faster than storing r
   freed, for example by deleting the claim on undeploy). Changing a model between local and remote pool with a
   node-local class needs an undeploy first: the claim stays bound to the node of the pod that used it.
 
-- A remote-pool model runs one replica. An IAXL pool daemon serves one vLLM instance: a second client is refused
-  at registration (`kv_caches already registered`, `iaxl/remote_pool/rpc.py`), and KServe replicas cannot each get a
-  daemon of their own.
+- A remote-pool model runs one replica, without autoscaling; model-manager refuses more (see [Replicas](#replicas)).
+  An IAXL pool daemon serves one vLLM instance, and KServe replicas cannot each get a daemon of their own.
 - On the host network, one remote-pool model per GPU node (port 8000, above); `remote.network` lifts it. Several
   models can share a pool node, each with its own `remote.port` block, daemon and pool: pools are not shared.
 - The pods take the node's whole cpuset share and pin OMP threads inside it (the image's entrypoint); `--cpu`

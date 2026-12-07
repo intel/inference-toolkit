@@ -91,6 +91,22 @@ def _storage(c: dict, kv: KvOffload, m: Model) -> None:
     kv.store_claim = store_name(m)
 
 
+def _single_client(m: Model) -> None:
+    """A remote pool serves one vLLM instance. The pool daemon registers the first client's KV caches and refuses
+    any other (`kv_caches already registered`, iaxl/remote_pool/rpc.py), and every replica of an LLMInferenceService
+    is the same pod spec, so all of them would connect to the same daemon and port: the first would start and the rest
+    would fail at registration. Caught before anything is applied, --dry-run included."""
+    replicas = int(m.replicas) if is_uint(m.replicas) else 1
+    if replicas <= 1 and not m.autoscaled:
+        return
+    asked = (f"autoscaling ({m.min_replicas or 1}-{m.max_replicas} replicas)" if m.autoscaled
+             else f"{replicas} replicas")
+    abort(f"Model '{m.name}': a remote KV pool serves one vLLM instance, so {asked} would leave all but one replica "
+          "unable to register with the pool daemon (IAXL refuses a second client). Deploy it with replicas: 1 and "
+          "no autoscaling; for more replicas use a local pool (drop kv_offload.remote), or deploy separate models, "
+          "each with its own kv_offload.remote.port. See docs/configuration/kv-offload.md, Replicas.")
+
+
 def resolve(m: Model, tp: int) -> KvOffload | None:
     """The model's kv_offload over its runtime's (plumbing in runtimes/<name>/values.yaml); None without one."""
     plumbing = pick(m.rt, "kv_offload", {})
@@ -121,6 +137,7 @@ def resolve(m: Model, tp: int) -> KvOffload | None:
         return kv
     if not isinstance(remote, dict) or not text(pick(remote, "node")):
         abort(f"Model '{m.name}': kv_offload.remote needs node: (the node that runs the pool daemon), ip: and client_ip:.")
+    _single_client(m)
     kv.pool_node = text(remote["node"])
     if len(pool_name(m)) > 63:
         abort(f"Model '{m.name}': the name is too long for its pool daemon '{pool_name(m)}' (63 characters at most).")

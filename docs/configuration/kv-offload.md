@@ -139,13 +139,15 @@ kv_offload:
   image's entrypoint starts `kvshrink-persist.py`, which calls IAXL's `POST /v1/cache/persist` on localhost every
   `persist_interval_s`, so groups reach the volume before eviction can drop them. IAXL never deletes persisted groups
   or bounds the disk, so a round is skipped while the volume is 90% full or more (`KVSHRINK_PERSIST_MAX_USED_PCT` in
-  the model's `env`); size the volume for the history you want to keep.
+  the model's `env`); size the volume for the history you want to keep. The check reads the file system the volume is
+  on: classes that do not enforce a claim's size (`local-path`, most NFS) report the node's disk or the whole share,
+  so there the store can outgrow `size_gb` and the 90% applies to that disk. Ceph RBD and CephFS enforce it.
 - **Every storage backend:** without `storage_class` the claim takes the cluster's default class, which the
   platform's `storage_backend` sets:
 
   | `storage_backend` | Default class | Notes |
   |---|---|---|
-  | `local-path` | `local-path` | node-local disk (`/opt/local-path-provisioner`): the fastest reload. The volume binds on first use, so the pod that holds the pool stays on that node |
+  | `local-path` | `local-path` | node-local disk (`/opt/local-path-provisioner`): the fastest reload. The volume binds on first use, so the pod that holds the pool stays on that node. `size_gb` is not enforced |
   | `nfs` | the NFS class | shared over the network. `local-path` is installed too: set `storage_class: local-path` for node-local disk |
   | `ceph` | `ceph-block` (RBD) | replicated, survives the node; `ceph-fs` (CephFS) is also there |
   | `netapp-trident` | the ONTAP class | ONTAP NAS over NFS |

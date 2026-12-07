@@ -272,6 +272,7 @@ class Model:
     kind: str = ""
     model_id: str = ""
     draft_model_id: str = ""                  # speculative-decoding draft, fetched to <weights>/draft
+    gated: bool = False                       # gated on the Hub: an IIM serving pod then gets HF_TOKEN
     runtime: str = ""
     rt: dict = field(default_factory=dict)    # merged runtime config
     sizing_k: SizingConstants = field(default_factory=SizingConstants)  # runtimes.<name>.sizing

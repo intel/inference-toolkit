@@ -155,6 +155,77 @@ kv_offload:
 - **Not with a remote pool:** its vLLM pod copies nothing (the daemon writes the GPU memory over RDMA) and the
   daemon has no GPU; model-manager refuses `dsa_wqs` there.
 
+#### Running the vLLM pod as root with CAP_SYS_RAWIO (manual, not supported by model-manager)
+
+Every DSA and IAA device needs `CAP_SYS_RAWIO` for direct submission on a kernel with the erratum fix: the
+driver marks both device types unsafe (`user_submission_safe = false`, `drivers/dma/idxd/init.c`, Linux 6.10 and
+stable backports). IAXL's own `start.sh` gets past it by running as root in a `--privileged` container. To try DSA
+the same way, run that one model's vLLM container as root with `CAP_SYS_RAWIO` added, in a namespace of its own.
+
+> **Security.** `CAP_SYS_RAWIO` grants raw hardware access (I/O ports, physical memory through `/dev/mem` where
+> it is present, MSRs). Running as root with it is close to root on the node, and it opts the pod out of the
+> kernel's guard against the DSA/IAA erratum (INTEL-SA-01084, CVE-2024-21823: a denial of service through direct
+> submission). Use it only to validate or benchmark DSA on nodes you control, with trusted workloads, in a
+> namespace only administrators can deploy to. model-manager never renders this: the steps below change the
+> deployed object by hand, and the platform's security posture (Pod Security `restricted` in `llm-inference`)
+> does not cover that namespace.
+
+1. **A namespace that allows it.** `baseline` and `restricted` Pod Security forbid added capabilities, and
+   `llm-inference` enforces `restricted`:
+
+   ```bash
+   kubectl create namespace llm-dsa
+   kubectl label namespace llm-dsa pod-security.kubernetes.io/enforce=privileged
+   ```
+
+   Give the model `namespace: llm-dsa` in `models.yaml`, with its `kv_offload.dsa_wqs`, as any local-pool model.
+   Root opens the queues without containerd's `device_ownership_from_security_context`; `/dev/gdrdrv` is still
+   needed in the container.
+
+2. **Deploy without `--wait`.** The pod starts as UID 1000, so the entrypoint stops it (`DSA work queue … is not
+   usable`) until step 3; `--wait` would roll the new model back when it does not turn Ready.
+
+   ```bash
+   ./model-manager deploy <model>
+   ```
+
+3. **Patch the vLLM container** right after, within the background reconciler's wait (`wait_timeout`, 900 s by
+   default), so that it still registers the routing once the model turns Ready:
+
+   ```bash
+   kubectl -n llm-dsa patch llminferenceservice <model> --type=json -p='[{"op": "replace",
+     "path": "/spec/template/containers/0/securityContext",
+     "value": {"runAsUser": 0, "runAsGroup": 0, "runAsNonRoot": false, "allowPrivilegeEscalation": false,
+               "capabilities": {"drop": ["ALL"], "add": ["SYS_RAWIO"]},
+               "seccompProfile": {"type": "RuntimeDefault"}}}]'
+   ```
+
+   KServe rolls the workload Deployment (`<model>-kserve`) with the new security context.
+
+4. **Check** that the entrypoint mapped the queues:
+
+   ```bash
+   kubectl -n llm-dsa logs deploy/<model>-kserve -c main | grep 'DSA + GDRCopy on'
+   # kvshrink-entrypoint: DSA + GDRCopy on, KVSHRINK_DSA_DEVICES=wq6.0|wq8.0
+   ```
+
+5. **Patch again after every `model-manager deploy` of the model**, its re-runs and upgrades included.
+   model-manager applies its own security context (server-side apply): `runAsUser: 1000` and `runAsNonRoot: true`
+   come back, while the added `SYS_RAWIO` stays, which a non-root process does not get, so the entrypoint stops
+   with `cannot open it` until the patch is applied again.
+
+To go back to CUDA copies, drop `dsa_wqs`, deploy, and remove the capability the patch left:
+
+```bash
+kubectl -n llm-dsa patch llminferenceservice <model> --type=json \
+  -p='[{"op": "remove", "path": "/spec/template/containers/0/securityContext/capabilities/add"}]'
+```
+
+Checked on a single-node cluster with DSA 2.0 devices and no GPU: the patch reaches the workload pod (root,
+`SYS_RAWIO`) and the pod is admitted in a `privileged` namespace; a pod with that security context maps the
+queues' portals, and a model-manager re-apply restores UID 1000 and keeps `SYS_RAWIO`, as above. The copies
+themselves need a GPU node.
+
 ### Storage tier (T3)
 
 `kv_offload.storage` adds a volume behind the DDR pool. IAXL writes the pool's groups to it (compressed, as they

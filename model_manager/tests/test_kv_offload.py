@@ -212,6 +212,61 @@ def test_dry_run_refuses_remote_pool_replicas(tmp_path):
     assert "a remote KV pool serves one vLLM instance" in out and "2 replicas" in out
 
 
+DSA = "dsa.intel.com/wq-user-dedicated"
+
+
+def test_local_pool_copies_with_dsa_when_it_asks_for_work_queues(monkeypatch, tmp_path):
+    _, doc, _ = _deploy(monkeypatch, tmp_path, LOCAL, dsa_wqs=2)
+    c = doc["spec"]["template"]["containers"][0]
+    env = _env(c)
+    assert (env["IAXL_DSA_GD_ENABLE"], env["KVSHRINK_DSA_WQS_PER_RANK"]) == ("1", "2")
+    assert c["resources"]["requests"][DSA] == c["resources"]["limits"][DSA] == "2"
+    assert "KVSHRINK_DSA_DEVICES" not in env  # the entrypoint maps the queues the device plugin gave the pod
+
+
+def test_dsa_is_off_without_work_queues(monkeypatch, tmp_path):
+    _, doc, _ = _deploy(monkeypatch, tmp_path, LOCAL, dsa_wqs=0)
+    c = doc["spec"]["template"]["containers"][0]
+    assert _env(c)["IAXL_DSA_GD_ENABLE"] == "0" and DSA not in c["resources"]["requests"]
+
+
+def test_dsa_work_queues_are_per_rank(monkeypatch, tmp_path):
+    monkeypatch.setenv("MM_CONFIG", str(_catalog(tmp_path, LOCAL, dsa_wqs=1)))
+    m = config.resolve(Catalog.load(), LOCAL, cli.Options())
+    kv = kv_offload.resolve(m, 2)
+    assert kv_offload._accelerators(kv, 2) == {DSA: "2"}
+    assert kv_offload._pool_env(kv, 16)["KVSHRINK_DSA_WQS_PER_RANK"] == "1"
+
+
+@pytest.mark.parametrize("override, message", [
+    ({"dsa_wqs": -1}, "dsa_wqs must be a positive integer"),
+    ({"dsa_wqs": "two"}, "dsa_wqs must be a positive integer"),
+])
+def test_invalid_dsa_work_queues_abort(monkeypatch, tmp_path, capsys, override, message):
+    with pytest.raises(SystemExit):
+        _deploy(monkeypatch, tmp_path, LOCAL, **override)
+    assert message in capsys.readouterr().err
+
+
+def test_remote_pool_refuses_dsa(monkeypatch, tmp_path, capsys):
+    """The daemon writes the vLLM pod's GPU memory over RDMA and has no GPU: nothing copies GPU<->host."""
+    with pytest.raises(SystemExit):
+        _deploy(monkeypatch, tmp_path, RDMA, dsa_wqs=1)
+    assert "a remote pool does not make" in capsys.readouterr().err
+
+
+def test_preflight_counts_dsa_work_queues_on_the_gpu_node(monkeypatch, tmp_path):
+    monkeypatch.setenv("MM_CONFIG", str(_catalog(tmp_path, LOCAL, dsa_wqs=2)))
+    m = config.resolve(Catalog.load(), LOCAL, cli.Options())
+    m.node = "gpu-node-1"
+    kv_offload.apply(m, kv_offload.resolve(m, 1), 1)
+    _cluster(monkeypatch, {"gpu-node-1": {DSA: "8", "memory": "1000Gi", "cpu": "64"}},
+             pods=[_pod("gpu-node-1", "other", **{DSA: "7"})])
+    assert kv_offload.preflight(m, 1) == [f"Node gpu-node-1 has 1 {DSA} free of 8; the KV pool needs 2."]
+    _cluster(monkeypatch, {"gpu-node-1": {DSA: "8", "memory": "1000Gi", "cpu": "64"}})
+    assert kv_offload.preflight(m, 1) == []
+
+
 def test_kv_offload_on_another_runtime_aborts(monkeypatch, capsys):
     monkeypatch.setenv("MM_CONFIG", str(MM / "models.yaml"))
     m = config.resolve(Catalog.load(), "qwen3-0-6b-cuda", cli.Options())
@@ -651,6 +706,70 @@ def test_entrypoint_pins_cpus_from_the_pods_cpuset_and_picks_the_roce_gid(host, 
 
 def test_entrypoint_fails_fast_with_fewer_cpus_than_ranks(host):
     assert _entry(host, "0", "--tensor-parallel-size", "2").returncode != 0
+
+
+def _dsa_host(host: Path, *wqs: str) -> dict:
+    """The pod's /dev/dsa (the queues the device plugin mounted), a /dev/gdrdrv, and a vLLM that prints the DSA env."""
+    (host / "dsa").mkdir(exist_ok=True)
+    for wq in wqs:
+        (host / "dsa" / wq).write_text("")
+    (host / "gdrdrv").write_text("")
+    vllm = host / "fake-vllm-dsa"
+    vllm.write_text('#!/usr/bin/env bash\necho "DEVICES=${KVSHRINK_DSA_DEVICES:-unset} WQS=${IAXL_DSA_WQS:-unset}"\n')
+    vllm.chmod(0o755)
+    return {"KVSHRINK_DSA_DIR": str(host / "dsa"), "KVSHRINK_GDRDRV": str(host / "gdrdrv"),
+            "KVSHRINK_EXEC": str(vllm), "IAXL_DSA_GD_ENABLE": "1", "KVSHRINK_DSA_PROBE": "0"}
+
+
+@pytest.mark.parametrize("wqs, args, per_rank, expected", [
+    (("wq0.0",), [], "1", "DEVICES=wq0.0 WQS=wq0.0"),
+    (("wq10.0", "wq2.0", "wq0.0"), [], "2", "DEVICES=wq0.0,wq2.0 WQS=wq0.0,wq2.0"),  # sorted as versions
+    (("wq0.0", "wq2.0", "wq4.0", "wq6.0"), ["--tensor-parallel-size", "2"], "2",
+     "DEVICES=wq0.0,wq2.0|wq4.0,wq6.0 WQS=wq0.0,wq2.0"),                                  # rank 0's by default
+    (("wq0.0", "wq2.0"), ["--tensor-parallel-size", "2"], "1", "DEVICES=wq0.0|wq2.0 WQS=wq0.0"),
+])
+def test_entrypoint_maps_the_pods_dsa_queues_to_ranks(host, wqs, args, per_rank, expected):
+    r = _entry(host, "0-7", *args, **_dsa_host(host, *wqs), KVSHRINK_DSA_WQS_PER_RANK=per_rank)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == expected
+
+
+def test_entrypoint_keeps_explicit_dsa_devices(host):
+    env = _dsa_host(host, "wq0.0", "wq2.0")
+    r = _entry(host, "0-7", **env, KVSHRINK_DSA_DEVICES="wq2.0")
+    assert r.returncode == 0 and r.stdout.strip() == "DEVICES=wq2.0 WQS=wq2.0"
+
+
+def test_entrypoint_fails_fast_without_enough_dsa_queues_or_gdrdrv(host):
+    env = _dsa_host(host, "wq0.0")
+    r = _entry(host, "0-7", "--tensor-parallel-size", "2", **env)
+    assert r.returncode != 0 and "needs 2 DSA work queue(s)" in r.stderr and "found 1" in r.stderr
+    r = _entry(host, "0-7", **{**env, "KVSHRINK_GDRDRV": str(host / "missing")})
+    assert r.returncode != 0 and "needs the GDRCopy driver" in r.stderr
+
+
+def test_entrypoint_checks_that_each_dsa_portal_can_be_mapped(host):
+    """A page-sized file maps like a portal; one the container's user cannot open fails with the reason."""
+    env = {**_dsa_host(host, "wq0.0", "wq2.0"), "KVSHRINK_DSA_PROBE": "1"}
+    for wq in ("wq0.0", "wq2.0"):
+        (host / "dsa" / wq).write_bytes(bytes(4096))
+    r = _entry(host, "0-7", "--tensor-parallel-size", "2", **env)
+    assert r.returncode == 0 and r.stdout.strip() == "DEVICES=wq0.0|wq2.0 WQS=wq0.0", r.stderr
+    (host / "dsa" / "wq2.0").chmod(0)
+    try:
+        r = _entry(host, "0-7", "--tensor-parallel-size", "2", **env)
+    finally:
+        (host / "dsa" / "wq2.0").chmod(0o600)
+    if os.geteuid() == 0:
+        pytest.skip("root opens a mode-000 file")
+    assert r.returncode != 0 and r.stdout == ""
+    assert "wq2.0 is not usable" in r.stderr and "device_ownership_from_security_context" in r.stderr
+
+
+def test_entrypoint_leaves_dsa_alone_when_it_is_off(host):
+    env = {**_dsa_host(host), "IAXL_DSA_GD_ENABLE": "0", "KVSHRINK_GDRDRV": str(host / "missing")}
+    r = _entry(host, "0-7", **env)
+    assert r.returncode == 0 and r.stdout.strip() == "DEVICES=unset WQS=unset"
 
 
 if __name__ == "__main__":

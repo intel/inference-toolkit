@@ -127,6 +127,8 @@ def resolve(m: Model, tp: int) -> KvOffload | None:
     for key in ("zip_threads", "cpu_zip_threads"):
         if pick(c, key):
             setattr(kv, key, str(_uint(c, key, m)))
+    if pick(c, "dsa_wqs") not in (None, "", 0, "0"):
+        kv.dsa_wqs = _uint(c, "dsa_wqs", m)
     if qat and tp > 1 and not kv.qat_devices:
         abort(f"Model '{m.name}': QAT with tensor parallel size {tp} needs kv_offload.qat_devices, the QAT devices of "
               "each rank '|'-separated (e.g. \"0,1,2,3|4,5,6,7\"): which VFs a rank gets is not predictable.")
@@ -135,6 +137,10 @@ def resolve(m: Model, tp: int) -> KvOffload | None:
     remote = pick(c, "remote", {})
     if not remote:
         return kv
+    if kv.dsa_wqs:
+        abort(f"Model '{m.name}': kv_offload.dsa_wqs speeds up the copies between GPU memory and host DDR on the GPU "
+              "node, which a remote pool does not make: its daemon writes the GPU memory over RDMA and has no GPU. "
+              "Drop dsa_wqs, or use a local pool (drop kv_offload.remote).")
     if not isinstance(remote, dict) or not text(pick(remote, "node")):
         abort(f"Model '{m.name}': kv_offload.remote needs node: (the node that runs the pool daemon), ip: and client_ip:.")
     _single_client(m)
@@ -167,9 +173,11 @@ def _api_env(kv: KvOffload) -> dict:
 
 
 def _accelerators(kv: KvOffload, tp: int) -> dict:
-    """QAT VFs (every rank's) and IAA work queues of the pod that compresses."""
+    """QAT VFs (every rank's) and IAA work queues of the pod that compresses, and the DSA work queues (every rank's)
+    of a local pool's GPU<->host copies: a dedicated queue serves one process."""
     return {**({text(kv.resources["qat"]): str(kv.qat_vfs * tp)} if kv.qat_vfs else {}),
-            **({text(kv.resources["iaa"]): str(kv.iaa_wqs)} if kv.iaa_wqs else {})}
+            **({text(kv.resources["iaa"]): str(kv.iaa_wqs)} if kv.iaa_wqs else {}),
+            **({text(kv.resources["dsa"]): str(kv.dsa_wqs * tp)} if kv.dsa_wqs else {})}
 
 
 def _pool_env(kv: KvOffload, cpus: int) -> dict:
@@ -192,6 +200,9 @@ def _pool_env(kv: KvOffload, cpus: int) -> dict:
                    IAXL_QAT_INSTANCE_NUM=str(len(devices.split("|")[0].split(",")) * 4))
     if iaa:
         env.update(IAXL_IAA_DEVICES="auto", IAXL_IAA_INSTANCE_NUM=str(kv.iaa_wqs * 4))
+    if kv.dsa_wqs:
+        # The device plugin picks the queues; the image's entrypoint maps them to ranks (KVSHRINK_DSA_DEVICES).
+        env.update(IAXL_DSA_GD_ENABLE="1", KVSHRINK_DSA_WQS_PER_RANK=str(kv.dsa_wqs))
     if kv.storage_gb:
         env.update(IAXL_CACHE_DIR=KV_STORE_DIR, KVSHRINK_PERSIST_INTERVAL_S=str(kv.persist_interval_s))
     return env

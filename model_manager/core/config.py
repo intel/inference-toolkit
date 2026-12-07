@@ -276,10 +276,11 @@ class KvOffload:
     scratch_gb: int                           # IAXL_SCRATCH_POOL_SIZE_GB, per rank
     compression: str                          # cpu | off | qat | iaa | qat+iaa
     pool_env: dict                            # block format, on the pod that holds the pool
-    resources: dict                           # extended resource names: rdma, qat, iaa
+    resources: dict                           # extended resource names: rdma, qat, iaa, dsa
     qat_vfs: int = 0                          # QAT VFs per rank (QAT_POLICY)
     qat_devices: str = ""                     # KVSHRINK_QAT_DEVICES, '|'-separated per rank
     iaa_wqs: int = 0                          # IAA shared work queues
+    dsa_wqs: int = 0                          # DSA dedicated work queues per rank: DSA + GDRCopy copies, local pool
     zip_threads: str = ""                     # IAXL_OMP_THREAD_NUM
     cpu_zip_threads: str = ""                 # IAXL_CPU_ZIP_THREADS
     pool_node: str = ""                       # remote mode: the node that runs the pool daemon

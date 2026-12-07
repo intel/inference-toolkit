@@ -10,7 +10,7 @@
 #   container   the image's entrypoint wrapper (CPU pinning from the pod's own cpuset, then `vllm serve`)
 #   kv_offload  defaults of a model's kv_offload: — scratch_gb and daemon_overhead_gb per rank, rdma_port,
 #               persist_interval_s (how often a storage tier is written),
-#               the extended resources of the RDMA/QAT/IAA device plugins, and pool_env: the block format
+#               the extended resources of the RDMA/QAT/IAA/DSA device plugins, and pool_env: the block format
 #               of upstream setvars.sh, set on the pod that holds the pool
 # =============================================================================
 
@@ -33,6 +33,7 @@ kv_offload:
     rdma: rdma/hca
     qat: qat.intel.com/dc
     iaa: iaa.intel.com/wq-user-shared
+    dsa: dsa.intel.com/wq-user-dedicated
   pool_env:
     IAXL_KV_DATA_SHUFFLE: "1"
     IAXL_ZIP_EXPONENT_ONLY: "1"

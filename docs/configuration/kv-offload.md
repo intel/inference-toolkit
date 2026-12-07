@@ -74,6 +74,7 @@ IAXL and vLLM must be a matched pair: IAXL main `556c832` (the Dockerfile's `KVS
 | `iaa_wqs` | required with IAA | IAA shared work queues, one per IAA device: IAXL uses every device on the node |
 | `zip_threads` | QAT/IAA: vCPUs − 4 | `IAXL_OMP_THREAD_NUM`, threads driving the compressors |
 | `cpu_zip_threads` | 4 (IAXL's) | `IAXL_CPU_ZIP_THREADS`, zlib workers with `compression: cpu` |
+| `dsa_wqs` | — (off) | local pool only: dedicated DSA work queues per rank for the GPU↔DDR copies (DSA + GDRCopy, see [below](#dsa--gdrcopy-copies-local-pool)) |
 | `remote.node`, `remote.ip`, `remote.client_ip` | — | remote mode: the pool node, its RDMA NIC IP, and the GPU node's RDMA NIC IP that routes to it (with `remote.network`: the vLLM pod's own address on that network, with its prefix) |
 | `remote.network`, `remote.network_resource` | — | optional: a Multus NetworkAttachmentDefinition (`<namespace>/<name>` or `<name>`) giving the vLLM pod an SR-IOV VF of the RDMA NIC, and the extended resource its VFs are advertised as (see [below](#remote-pool-over-an-sr-iov-network)) |
 | `remote.port` | 5555 | first of the 32 host ports the model takes on both nodes: the RDMA daemon's (`IAXL_RDMA_DAEMON_PORT`, then one per rank) and, from `port + 16`, IAXL's API (`IAXL_API_CONTROLLER_PORT`, `IAXL_API_WORKER_BASE_PORT`). Give models that share a pool node separate blocks |
@@ -115,6 +116,44 @@ model holds `client_ip`.
 
 Deploy as any model: `./model-manager deploy nemotron-mini-4b-kvshrink --wait`. `--dry-run` prints the
 `LLMInferenceService` and, in remote mode, the pool daemon's Deployment.
+
+### DSA + GDRCopy copies (local pool)
+
+A local pool moves KV blocks between GPU memory and its DDR pool over PCIe, with batched CUDA copies by default.
+`dsa_wqs` moves them with Intel DSA instead: GDRCopy maps the GPU memory into a CPU-visible window (the GPU's BAR)
+and DSA copies the scattered block fragments as one batch, off the CPU and the GPU's copy engines. IAXL falls back
+to CUDA copies for a layout DSA cannot serve (an inner copy width that is not 8-byte aligned).
+
+```yaml
+kv_offload:
+  pool_gb: 256
+  dsa_wqs: 1          # dedicated DSA work queues per rank
+```
+
+- **Prerequisites, on each GPU node:** Intel DSA devices; the DSA device plugin (Toolkit Manager's
+  `accel_device_plugins_nodes: {dsa: [<gpu node>]}`, which configures one dedicated user queue per device, as
+  IAXL's `tools/setup_dsa.sh` does); the GDRCopy kernel driver (`gdrdrv`) loaded, with `/dev/gdrdrv` exposed to GPU
+  containers; and a GPU that supports P2P DMA. IAXL: "Do not enable `IAXL_DSA_GD_ENABLE` on GPUs that do not
+  support P2P DMA." GDRCopy's user space (`libgdrapi`) is in the image (the vLLM base image's).
+- **What model-manager does:** sets `IAXL_DSA_GD_ENABLE=1`, requests `dsa_wqs × TP` of
+  `dsa.intel.com/wq-user-dedicated` (a dedicated queue serves one process, so each rank gets its own), and
+  counts them in the pre-flight when the model has a `node:`.
+- **What the entrypoint does:** reads the queues the device plugin mounted (`/dev/dsa/wq*`), gives each rank
+  `dsa_wqs` of them in `KVSHRINK_DSA_DEVICES` (IAXL maps rank `r`'s list to its `IAXL_DSA_WQS`), and stops the pod
+  with a named error when `/dev/gdrdrv` or a queue is missing. Set `KVSHRINK_DSA_DEVICES` in the model's `env` to
+  choose the queues yourself. The plugin does not pick queues by NUMA node: on a multi-socket node a rank may get
+  a queue on the other socket.
+- **Permissions:** IAXL maps each queue's portal and submits to it directly, and the entrypoint checks that it can
+  before vLLM starts. Two things can stop it, both seen on a DSA 2.0 node (kernel 6.8):
+  - the device plugin mounts the queues as `root 0600`, so the vLLM pod (UID 1000) cannot open them unless
+    containerd sets `device_ownership_from_security_context: true` (as for QAT/IAA above);
+  - the kernel refuses the portal mapping (`EPERM`) without `CAP_SYS_RAWIO`: the idxd driver's check for the
+    DSA/IAA user-submission erratum (CVE-2024-21823) on CPUs and kernels it applies to. model-manager does not
+    grant that capability, and the `baseline` and `restricted` Pod Security levels forbid it.
+
+  Where either applies, the pod stops with the reason (`DSA work queue … is not usable: …`): drop `dsa_wqs`.
+- **Not with a remote pool:** its vLLM pod copies nothing (the daemon writes the GPU memory over RDMA) and the
+  daemon has no GPU; model-manager refuses `dsa_wqs` there.
 
 ### Storage tier (T3)
 
@@ -234,7 +273,10 @@ Compression buys pool capacity, not bandwidth; QAT/IAA are faster than storing r
   sets the request.
 - A burst larger than one scheduler step (`--max-num-batched-tokens`) offloaded only that step's requests with
   IAXL main on vLLM 0.29; keep benchmark bursts within one step.
-- DSA + GDRCopy (`IAXL_DSA_GD_ENABLE`) is not wired: it was never validated.
+- DSA + GDRCopy (`dsa_wqs`) is wired but not yet validated on a GPU node. Tested on a DSA 2.0 node without a GPU:
+  the device plugin, the queue mapping, and that a pod can map a portal only as root with `CAP_SYS_RAWIO` there
+  (see [Permissions](#dsa--gdrcopy-copies-local-pool)), which the vLLM pod does not have. The copies themselves
+  are untested: measure them against the CUDA copies before relying on them.
 - Not on OpenShift: the runtime has its own container command.
 
 ## Troubleshooting

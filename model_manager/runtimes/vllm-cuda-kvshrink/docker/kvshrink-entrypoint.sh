@@ -10,7 +10,11 @@
 #   KVSHRINK_RDMA_LOCAL_IP=<ip>           UCX_IB_GID_INDEX = the RoCE v2 GID of that IP. With several IPs on one NIC,
 #                                         UCX otherwise advertises the lowest-index GID, which the peer may not route to.
 #   KVSHRINK_PERSIST_INTERVAL_S=<s>        start kvshrink-persist.py, which persists the pool to IAXL_CACHE_DIR
-# Test hooks: KVSHRINK_CPUSET_FILE, KVSHRINK_NODE_DIR, KVSHRINK_SYSFS, KVSHRINK_NET_ADDR_FILE, KVSHRINK_PERSIST
+#   IAXL_DSA_GD_ENABLE=1                  check /dev/gdrdrv, map the pod's DSA work queues to ranks
+#                                         (KVSHRINK_DSA_WQS_PER_RANK each, into KVSHRINK_DSA_DEVICES), and check
+#                                         that each queue's portal can be mapped
+# Test hooks: KVSHRINK_CPUSET_FILE, KVSHRINK_NODE_DIR, KVSHRINK_SYSFS, KVSHRINK_NET_ADDR_FILE, KVSHRINK_PERSIST,
+#             KVSHRINK_GDRDRV, KVSHRINK_DSA_DIR, KVSHRINK_DSA_PROBE=0 (skip the portal check)
 set -euo pipefail
 
 CPUSET_FILE="${KVSHRINK_CPUSET_FILE:-/sys/fs/cgroup/cpuset.cpus.effective}"
@@ -126,6 +130,66 @@ PYEOF
     else
         echo "kvshrink-entrypoint: WARNING: no RoCE v2 GID found for ${KVSHRINK_RDMA_LOCAL_IP}; UCX will choose one" >&2
     fi
+fi
+
+# DSA + GDRCopy copies between GPU memory and the pool (kv_offload.dsa_wqs): IAXL opens /dev/gdrdrv and the
+# dedicated DSA work queues named in IAXL_DSA_WQS, per rank from KVSHRINK_DSA_DEVICES. The device plugin decides
+# which queues the pod gets, so they are read from /dev/dsa here and split KVSHRINK_DSA_WQS_PER_RANK per rank.
+# A missing driver or queue fails here, by name, instead of inside the first offload.
+if [[ "${IAXL_DSA_GD_ENABLE:-0}" == 1 ]]; then
+    gdrdrv="${KVSHRINK_GDRDRV:-/dev/gdrdrv}"
+    if [[ ! -e "$gdrdrv" ]]; then
+        echo "kvshrink-entrypoint: kv_offload.dsa_wqs needs the GDRCopy driver: ${gdrdrv} is not in the container." \
+             "Load gdrdrv on the GPU node and expose it to GPU containers, or drop dsa_wqs." >&2
+        exit 1
+    fi
+    if [[ -z "${KVSHRINK_DSA_DEVICES:-}" ]]; then
+        per_rank="${KVSHRINK_DSA_WQS_PER_RANK:-1}"
+        if [[ ! "$per_rank" =~ ^[1-9][0-9]*$ ]]; then
+            echo "kvshrink-entrypoint: bad KVSHRINK_DSA_WQS_PER_RANK '$per_rank'" >&2
+            exit 1
+        fi
+        dsa_dir="${KVSHRINK_DSA_DIR:-/dev/dsa}"
+        mapfile -t wqs < <(find "$dsa_dir" -maxdepth 1 -name 'wq*.*' -printf '%f\n' 2>/dev/null | sort -V)
+        need=$((per_rank * tp))
+        if ((${#wqs[@]} < need)); then
+            echo "kvshrink-entrypoint: kv_offload.dsa_wqs needs ${need} DSA work queue(s)" \
+                 "(${per_rank} x ${tp} rank(s)), found ${#wqs[@]} in ${dsa_dir}:" \
+                 "is the pod requesting dsa.intel.com/wq-user-dedicated?" >&2
+            exit 1
+        fi
+        ranks=()
+        for ((r = 0; r < tp; r++)); do
+            ranks+=("$(IFS=,; echo "${wqs[*]:r * per_rank:per_rank}")")
+        done
+        KVSHRINK_DSA_DEVICES="$(IFS='|'; echo "${ranks[*]}")"
+    fi
+    # Map each queue's portal as IAXL does (open + mmap PROT_WRITE): a queue the pod has but cannot submit to
+    # fails here with the reason, not inside the first offload.
+    if [[ "${KVSHRINK_DSA_PROBE:-1}" == 1 ]]; then
+        python3 - "${KVSHRINK_DSA_DIR:-/dev/dsa}" "$KVSHRINK_DSA_DEVICES" <<'PYEOF' || exit 1
+import errno, mmap, os, re, sys
+root, devices = sys.argv[1], sys.argv[2]
+for wq in sorted(set(re.split(r"[|,\s]+", devices)) - {""}):
+    path = os.path.join(root, wq)
+    try:
+        fd = os.open(path, os.O_RDWR)
+        try:
+            mmap.mmap(fd, 4096, mmap.MAP_SHARED, mmap.PROT_WRITE).close()
+        finally:
+            os.close(fd)
+    except OSError as e:
+        why = {errno.EACCES: f"the container's user ({os.getuid()}) cannot open it: the device plugin mounts it as "
+                             "root 0600, so containerd needs device_ownership_from_security_context: true",
+               errno.EPERM: "the kernel refuses user-space submission to it without CAP_SYS_RAWIO (the idxd driver's "
+                            "check for the DSA/IAA submission erratum, CVE-2024-21823, on this CPU and kernel)"}
+        sys.exit(f"kvshrink-entrypoint: kv_offload.dsa_wqs: DSA work queue {path} is not usable: "
+                 f"{why.get(e.errno, e.strerror)}. Drop dsa_wqs to copy with CUDA.")
+PYEOF
+    fi
+    export KVSHRINK_DSA_DEVICES
+    export IAXL_DSA_WQS="${IAXL_DSA_WQS:-${KVSHRINK_DSA_DEVICES%%|*}}"
+    echo "kvshrink-entrypoint: DSA + GDRCopy on, KVSHRINK_DSA_DEVICES=${KVSHRINK_DSA_DEVICES}" >&2
 fi
 
 # A storage tier (kv_offload.storage): persist DDR groups to it in the background, for the life of the container.

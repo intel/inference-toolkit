@@ -72,8 +72,11 @@ RUN git clone "$KVSHRINK_GIT_URL" /opt/kvshrink-src \
     && IAXL_VERSION="$IAXL_VERSION" IAXL_QATLIB="$IAXL_QATLIB" pip install --no-cache-dir -e . --no-build-isolation \
     && chmod -R a+rX /opt/kvshrink-src
 
+# GDRCopy's user space (libgdrapi), for kv_offload.dsa_wqs, comes with the vLLM base image; only gdrdrv is the host's.
 RUN ls /opt/kvshrink-src/iaxl/torch_ext*.so >/dev/null \
     || { echo "ERROR: iaxl/torch_ext*.so was not built" >&2; exit 1; }; \
+    ldd /opt/kvshrink-src/iaxl/torch_ext*.so | grep -q 'libgdrapi\.so' \
+    || { echo "ERROR: torch_ext is not linked against GDRCopy's libgdrapi (DSA + GDRCopy copies)" >&2; exit 1; }; \
     if [ "$IAXL_QATLIB" = intree ]; then \
         ldd /opt/kvshrink-src/iaxl/torch_ext*.so | grep -q 'libqat\.so' \
         || { echo "ERROR: torch_ext is not linked against the system qatlib" >&2; exit 1; }; \

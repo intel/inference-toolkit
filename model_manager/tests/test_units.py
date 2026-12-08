@@ -1889,3 +1889,20 @@ def test_repo_root_found_by_either_installer_name(monkeypatch, tmp_path, install
     monkeypatch.setattr(config, "MM_DIR", mm_dir)
     monkeypatch.delenv("MM_GLOBAL_CONFIG_SEARCH", raising=False)
     assert config._repo_roots()[0] == tmp_path / "checkout"
+
+
+def test_cpu_pinning_operator_is_selected_by_env_and_detected_by_its_cluster_config(monkeypatch):
+    monkeypatch.delenv("MM_NRI_ENABLED", raising=False)
+    monkeypatch.setenv("MM_CPU_POLICY", "cpu-pinning-operator")
+    assert isinstance(policy.resolve_policy("", ""), policy.CpuPinningOperator)
+
+    monkeypatch.delenv("MM_CPU_POLICY")
+    monkeypatch.setattr(k8s, "out", lambda *a: "w1" if a[:2] == ("get", "nodes") else "")
+    monkeypatch.setattr(k8s, "succeeds", lambda *a: "balloonsclusterconfigs.cpu-pinning-operator.intel.com" in a)
+    chosen = policy.resolve_policy("", "")
+    assert isinstance(chosen, policy.CpuPinningOperator)
+    # The webhook adds the balloon annotation; the manifest records the policy and the span (TP) it reads.
+    m = Model.__new__(Model)
+    m.cpu = "8"
+    assert chosen.annotations(m, 2) == ({"cpu-policy.model-manager.io/type": "cpu-pinning-operator",
+                                         "cpu-pinning-operator.intel.com/tp": "2"}, "8")

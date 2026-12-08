@@ -19,8 +19,8 @@ from . import __version__, k8s, platform, renderer, routing, sizer
 from .config import (MM_DIR, Catalog, Model, Sizing, hf_config, hf_weight_bytes, hub_unreachable, is_uint, mm_path,
                      pick, resolve, resolve_autoscaling, text, truthy)
 from .download import download_weights
-from .policy import (ANN, GpuRuntime, mem_bytes, memory_gate, preflight_gate, resolve_auto_cpu, resolve_policy,
-                     whole_cpus)
+from .policy import (ANN, GpuRuntime, mem_bytes, memory_gate, operator_pins_gpu, preflight_gate, resolve_auto_cpu,
+                     resolve_policy, whole_cpus)
 from .stuck import Watch
 from .ui import BOLD, CYAN, DIM, GREEN, RESET, YELLOW, abort, fmt_duration, info, ok, warn
 
@@ -53,7 +53,8 @@ USAGE = f"""{BOLD}model-manager{RESET} — Deploy LLM inference models on Kubern
                             (vLLM: waiting requests, default 2; OVMS: in-flight requests, default 4)
   {GREEN}--tp{RESET} N               Tensor-parallel size (splits across N NUMA nodes; on a GPU runtime, also N GPUs)
   {GREEN}--gpus{RESET} N             GPUs per pod (device: gpu runtimes, e.g. vllm-cuda); also the default --tp
-  {GREEN}--cpu-policy{RESET} <p>     CPU pinning: nri-balloons | kubelet-static | best-effort
+  {GREEN}--cpu-policy{RESET} <p>     CPU pinning: nri-balloons | cpu-pinning-operator |
+                            kubelet-static | best-effort
                             (default: MM_CPU_POLICY, else auto-detected)
   {GREEN}--category{RESET} <cat>     Override category: llm | embed | rerank | vlm
   {GREEN}--routing{RESET} <mode>     Override routing: epp | aigateway | direct
@@ -85,7 +86,7 @@ USAGE = f"""{BOLD}model-manager{RESET} — Deploy LLM inference models on Kubern
   {GREEN}HF_TOKEN{RESET}              HuggingFace token for gated models
   {GREEN}MM_CONFIG{RESET}             Path to models.yaml
   {GREEN}MM_CPU_POLICY{RESET}         Cluster CPU policy: nri-balloons (default) |
-                        kubelet-static | best-effort. Set by the Ansible
+                        cpu-pinning-operator | kubelet-static | best-effort. Set by the Ansible
                         install from kubernetes_cpu_policy; --cpu-policy wins.
   {GREEN}MM_NRI_ENABLED{RESET}        Legacy: false ⇒ best-effort (no pinning)
   {GREEN}MM_PREFLIGHT{RESET}          'warn' ⇒ report placement failures, don't block
@@ -101,6 +102,10 @@ USAGE = f"""{BOLD}model-manager{RESET} — Deploy LLM inference models on Kubern
 {BOLD}{CYAN}CPU policies:{RESET}
   {GREEN}nri-balloons{RESET}    (default) NRI balloons plugin — NUMA-aware balloons sized
                   per TP shard. Requires the nri_cpu_balloons Ansible role.
+  {GREEN}cpu-pinning-operator{RESET}
+                  The same plugin, run by intel/cpu-pinning-operator: its
+                  webhook pins matched pods, so no balloon annotation and no
+                  pre-flight here. Requires kubernetes_cpu_policy=cpu-pinning-operator.
   {GREEN}kubelet-static{RESET}  kubelet static CPU manager — pods are rendered as
                   Guaranteed QoS (integer cpu, requests == limits) so kubelet
                   grants exclusive whole cores. No plugin needed. Requires the
@@ -567,7 +572,8 @@ def deploy(o: Options, target: str) -> None:
         info(f"  GPUs: {m.gpus} x {m.accel_resource}")
     if m.node:
         info(f"  Node: {m.node}")
-    policy = GpuRuntime(catalog.pvc) if m.gpu else resolve_policy(o.cpu_policy, m.node)
+    policy = (GpuRuntime(catalog.pvc, operator_pins_gpu(o.cpu_policy)) if m.gpu
+              else resolve_policy(o.cpu_policy, m.node))
     info(f"  CPU policy: {policy.name}")
     resolve_auto_cpu(policy, m, tp)
     policy.prepare(m)

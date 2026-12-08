@@ -13,19 +13,20 @@ A *NUMA node* is a group of cores with the memory attached closest to them. Inte
 Toolkit pins model pods to physical cores that respect the node's NUMA topology, so each model
 gets exclusive, locality-aware CPU.
 
-## The three policies
+## The four policies
 
 One switch in [`config.yaml`](../configuration/configuration.md#cpu-policy) (in your environment:
 `env/<env>/config.inference.yaml`) controls all CPU-pinning infrastructure. Every dependent
 setting — NRI install, kubelet flags, model annotations — is derived from it.
 
 ```yaml
-kubernetes_cpu_policy: "nri-balloons"   # nri-balloons | kubelet-static | best-effort
+kubernetes_cpu_policy: "nri-balloons"   # nri-balloons | cpu-pinning-operator | kubelet-static | best-effort
 ```
 
 | Policy | Mechanism | Use when |
 |---|---|---|
 | `nri-balloons` (default) | NRI balloons resource policy — NUMA-aware pinning into named CPU pools | The default. Best throughput and the most control |
+| `cpu-pinning-operator` | The same NRI balloons plugin, run by the [CPU Pinning Operator](https://github.com/intel/cpu-pinning-operator): its admission webhook pins matched model pods | You want pinning kept in step with the nodes by an operator, with per-core dashboards |
 | `kubelet-static` | kubelet static CPU manager — Guaranteed QoS grants exclusive whole cores | You cannot run NRI, or you already standardized on the static CPU manager |
 | `best-effort` | No pinning; the standard scheduler places threads | Development, oversubscribed nodes, or debugging a pinning problem |
 
@@ -110,6 +111,27 @@ more than one model. It runs `model_manager/scripts/nri-cpu-report.py`, which ne
 ```bash
 ./model-manager cpu-collisions-check
 ```
+
+## CPU Pinning Operator
+
+Under `cpu-pinning-operator`, model-manager renders the manifest without a balloon
+annotation: the operator's admission webhook matches the serving container (`main` or
+`kserve-container`) and adds the annotation itself. model-manager sets the pod's TP as
+`cpu-pinning-operator.intel.com/tp`, which the webhook reads before `--tensor-parallel-size`:
+the `iims` runtime passes its engine args in `INFERENCE_ENGINE_ARGS`, not as container args,
+so without it a TP 2 pod gets a one-NUMA balloon and vLLM stops with "Not enough allowed NUMA
+nodes". model-manager runs no placement pre-flight under this policy; the operator's own
+capacity check applies. With no `MM_CPU_POLICY`, model-manager picks this policy when the
+cluster has `BalloonsClusterConfig/cluster`.
+
+GPU models (`device: gpu` runtimes) are pinned too, by this policy only: model-manager gives
+the pod a CPU limit equal to its request in whole cores, and the operator puts any pod that
+requests a device in its `balloon-device` type. Its cores are dedicated but not steered to
+the GPU's NUMA node unless the kubelet runs the alpha `KubeletPodResourcesGet` feature gate.
+
+The operator is installed and configured from
+the Toolkit Manager repo
+([CPU Pinning Operator](https://github.com/intel/toolkit-manager/blob/main/docs/configuration/cpu-pinning-operator.md)).
 
 ## kubelet static CPU manager
 

@@ -17,7 +17,7 @@ __llm_mm_env_common:
   MM_HTTPS_PROXY: "{{ https_proxy | default(lookup('env', 'https_proxy')) | default('') }}"
   MM_NO_PROXY: "{{ no_proxy | default(lookup('env', 'no_proxy')) | default('') }}"
   # CPU pinning: the cluster-wide kubernetes_cpu_policy (nri-balloons |
-  # kubelet-static | best-effort), so models match what kubelet/NRI runs.
+  # cpu-pinning-operator | kubelet-static | best-effort), so models match what kubelet/NRI runs.
   MM_CPU_POLICY: "{{ kubernetes_cpu_policy | default('nri-balloons') }}"
   # Legacy flag for older model-manager builds; MM_CPU_POLICY wins.
   MM_NRI_ENABLED: "{{ 'true' if kubernetes_cpu_policy | default('nri-balloons') == 'nri-balloons' else 'false' }}"

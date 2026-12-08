@@ -296,7 +296,9 @@ def manifest(m: Model, catalog: Catalog, o, annotations: dict, cpu: str, cli_arg
         gateway, gateway_ns = gateway_ref()
         # GPU pods get no CPU limit, which makes them Burstable: kubelet's static CPU manager then never
         # gives them exclusive cores (full-pcpus-only would refuse an odd count with SMTAlignmentError).
-        cpu_limit = "" if m.gpu else f'\n            cpu: "{cpu}"'
+        # Under the CPU Pinning Operator they keep it: its webhook pins only requests == limits.
+        pinned = annotations.get("cpu-policy.model-manager.io/type") == "cpu-pinning-operator"
+        cpu_limit = "" if m.gpu and not pinned else f'\n            cpu: "{cpu}"'
         return platform.adapt_llmisvc(render(
             template("llm-inference-service.yaml"), **common, **_engine(m), IMAGE=m.image,
             SIZING_ANNOTATIONS="".join(["\n  annotations:"] * bool(m.sizing)

@@ -215,9 +215,15 @@ class KubeletStatic(BestEffort):
 
 class CpuPinningOperator(BestEffort):
     """intel/cpu-pinning-operator: its admission webhook annotates the pod and the NRI balloons plugin pins it,
-    so the manifest carries no balloon annotation; the operator's own capacity check stands in for the pre-flight."""
+    so the manifest carries no balloon annotation; the operator's own capacity check stands in for the pre-flight.
+    The TP goes on the pod as the operator's span annotation: a runtime with args_env (iims) passes the engine
+    args in an env var, where the webhook's --tensor-parallel-size regex never sees them, and a TP 2 pod would
+    land in a one-NUMA balloon that vLLM's thread auto-bind refuses."""
     name = "cpu-pinning-operator"
     label = "operator"
+
+    def annotations(self, m: Model, tp: int) -> tuple[dict, str]:
+        return {f"{ANN}/type": self.name, "cpu-pinning-operator.intel.com/tp": str(tp)}, m.cpu
 
 
 class GpuRuntime(BestEffort):

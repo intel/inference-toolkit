@@ -116,8 +116,11 @@ more than one model. It runs `model_manager/scripts/nri-cpu-report.py`, which ne
 
 Under `cpu-pinning-operator`, model-manager renders the manifest without a balloon
 annotation: the operator's admission webhook matches the serving container (`main` or
-`kserve-container`), reads the span from `--tensor-parallel-size` and adds the annotation
-itself. model-manager runs no placement pre-flight under this policy; the operator's own
+`kserve-container`) and adds the annotation itself. model-manager sets the pod's TP as
+`cpu-pinning-operator.intel.com/tp`, which the webhook reads before `--tensor-parallel-size`:
+the `iims` runtime passes its engine args in `INFERENCE_ENGINE_ARGS`, not as container args,
+so without it a TP 2 pod gets a one-NUMA balloon and vLLM stops with "Not enough allowed NUMA
+nodes". model-manager runs no placement pre-flight under this policy; the operator's own
 capacity check applies. With no `MM_CPU_POLICY`, model-manager picks this policy when the
 cluster has `BalloonsClusterConfig/cluster`.
 

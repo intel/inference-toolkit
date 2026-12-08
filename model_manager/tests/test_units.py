@@ -1901,7 +1901,8 @@ def test_cpu_pinning_operator_is_selected_by_env_and_detected_by_its_cluster_con
     monkeypatch.setattr(k8s, "succeeds", lambda *a: "balloonsclusterconfigs.cpu-pinning-operator.intel.com" in a)
     chosen = policy.resolve_policy("", "")
     assert isinstance(chosen, policy.CpuPinningOperator)
-    # The webhook adds the balloon annotation; the manifest only records the policy.
+    # The webhook adds the balloon annotation; the manifest records the policy and the span (TP) it reads.
     m = Model.__new__(Model)
     m.cpu = "8"
-    assert chosen.annotations(m, 2) == ({"cpu-policy.model-manager.io/type": "cpu-pinning-operator"}, "8")
+    assert chosen.annotations(m, 2) == ({"cpu-policy.model-manager.io/type": "cpu-pinning-operator",
+                                         "cpu-pinning-operator.intel.com/tp": "2"}, "8")

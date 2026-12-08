@@ -558,3 +558,13 @@ def test_only_the_cpu_pinning_operator_gives_a_gpu_pod_a_cpu_limit(cpu_policy, p
     limits = re.search(r"^          limits:\n((?:            .*\n)+)", out, re.M).group(1)
     assert ('cpu: "' in limits) is pinned
     assert ("cpu-policy.model-manager.io/type: cpu-pinning-operator" in out) is pinned
+
+
+def test_cpu_pinning_operator_puts_the_tp_on_an_iims_pod(tmp_path):
+    """iims passes the engine args in INFERENCE_ENGINE_ARGS, so the operator's --tensor-parallel-size regex sees no
+    container args; the tp annotation is what gets a TP 2 pod a two-NUMA balloon."""
+    c = {"args": ("deploy", "qwen3-0-6b", "--tp", "2", "--dry-run"), "env": {"MM_CPU_POLICY": "cpu-pinning-operator"},
+         "k8s": ROOMY, "catalog": str(MM / "models.yaml")}   # the shipped catalog: iims is its default runtime
+    out = run(MM / "model-manager", c, tmp_path)
+    assert "INFERENCE_ENGINE_ARGS" in out
+    assert 'cpu-pinning-operator.intel.com/tp: "2"' in out

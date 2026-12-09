@@ -187,7 +187,7 @@ models:
       VLLM_CPU_SGL_KERNEL: "1"
       TORCHDYNAMO_DISABLE: "1"
 
-  # Intel Inference Microservices catalog: per-model images. Llama repos are gated (HF_TOKEN).
+  # Intel® Inference Microservices catalog: per-model images. Llama repos are gated (HF_TOKEN).
   - name: iim-qwen3-4b
     model_id: Qwen/Qwen3-4B
     category: llm
@@ -350,9 +350,9 @@ models:
 
 runtimes:
 
-  # Intel Inference Microservices launcher (python -m inference_runtime.cli serve); plumbing in runtimes/intel-inference-microservices.
+  # Intel® Inference Microservices launcher (python -m inference_runtime.cli serve); plumbing in runtimes/intel-inference-microservices.
   intel-inference-microservices:
-    image: "docker.io/intel/inference-xeon-base:0.2.0"   # models without their own Intel Inference Microservices image
+    image: "docker.io/intel/inference-xeon-base:0.2.0"   # models without their own Intel® Inference Microservices image
     categories:
       llm:
         args: [ --max-model-len, auto ]

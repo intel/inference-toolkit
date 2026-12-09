@@ -52,7 +52,7 @@ Version selection, highest precedence first:
 
 The default runtime. It runs the [Intel® Inference Microservices](https://hub.docker.com/u/intel)
 launcher (`python3 -m inference_runtime.cli serve`), which picks a tuned vLLM profile for
-the model and then starts vLLM. Catalog models with their own Intel Inference Microservices image set it with
+the model and then starts vLLM. Catalog models with their own Intel® Inference Microservices image set it with
 `image:` (e.g. `intel/inference-xeon-qwen-qwen3-4b:0.2.0`) and get that model's Intel profile.
 Every other model runs on the base image `intel/inference-xeon-base:0.2.0` with its
 generic bf16 profile.
@@ -287,7 +287,7 @@ The runtime's `kind` decides what `model-manager` creates:
 
 | Runtime | Object | Template |
 |---|---|---|
-| `intel-inference-microservices`, `vllm`, `vllm-cuda`, `vllm-xpu` | `LLMInferenceService` | `model_manager/templates/llm-inference-service.yaml` (Intel Inference Microservices with the runtime's `container`) |
+| `intel-inference-microservices`, `vllm`, `vllm-cuda`, `vllm-xpu` | `LLMInferenceService` | `model_manager/templates/llm-inference-service.yaml` (Intel® Inference Microservices with the runtime's `container`) |
 | `openvino` | `LLMInferenceService` | the same template, with the runtime's `container` |
 | A runtime with `kind: InferenceService` | `InferenceService` | `model_manager/templates/inference-service.yaml`, with the `ClusterServingRuntime` under `model_manager/runtimes/<name>/` |
 

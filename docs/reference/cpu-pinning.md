@@ -118,9 +118,13 @@ Under `cpu-pinning-operator`, model-manager renders the manifest without a ballo
 annotation: the operator's admission webhook matches the serving container (`main` or
 `kserve-container`) and adds the annotation itself. model-manager sets the pod's TP as
 `cpu-pinning-operator.intel.com/tp`, which the webhook reads before `--tensor-parallel-size`:
-the `iims` runtime passes its engine args in `INFERENCE_ENGINE_ARGS`, not as container args,
-so without it a TP 2 pod gets a one-NUMA balloon and vLLM stops with "Not enough allowed NUMA
-nodes". model-manager runs no placement pre-flight under this policy; the operator's own
+the `intel-inference-microservices` runtime passes its engine args in `INFERENCE_ENGINE_ARGS`,
+not as container args, so without it a TP 2 pod gets a one-NUMA balloon and vLLM stops with
+"Not enough allowed NUMA nodes". On a `v1alpha1` LLMInferenceService (OpenShift AI) the pod
+annotations stay on the object and never reach the pod, so model-manager also sets
+`VLLM_TENSOR_PARALLEL_SIZE` on the `main` container, which the webhook reads next; vLLM logs it
+as an unknown environment variable and ignores it. An explicit `--env VLLM_TENSOR_PARALLEL_SIZE`
+wins. model-manager runs no placement pre-flight under this policy; the operator's own
 capacity check applies. With no `MM_CPU_POLICY`, model-manager picks this policy when the
 cluster has `BalloonsClusterConfig/cluster`.
 

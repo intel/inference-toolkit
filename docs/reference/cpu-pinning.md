@@ -128,6 +128,15 @@ wins. model-manager runs no placement pre-flight under this policy; the operator
 capacity check applies. With no `MM_CPU_POLICY`, model-manager picks this policy when the
 cluster has `BalloonsClusterConfig/cluster`.
 
+`cpu: auto` is sized the way `nri-balloons` sizes it: the free CPUs of the best NUMA node set a
+`balloon-span<N>` takes, on the node with the least room. The free CPUs per NUMA node come from
+the operator's `cpu_pinning_cpu_assignment` metric (one series per pinnable CPU, `balloon="free"`
+when unassigned), read from the platform's Prometheus through the API server
+(`MM_PROMETHEUS_SERVICE`, default `monitoring/kube-prometheus-stack-prometheus:9090`). Pods it
+pinned that the metric does not show yet are counted against every NUMA node. Without that
+Prometheus (OpenShift's, for example, needs a token), model-manager warns and gives each of the
+TP NUMA nodes the catalog default (`cpu: 8` → 16 for TP 2); pass `--cpu` to size it exactly.
+
 GPU models (`device: gpu` runtimes) are pinned too, by this policy only: model-manager gives
 the pod a CPU limit equal to its request in whole cores, and the operator puts any pod that
 requests a device in its `balloon-device` type. Its cores are dedicated but not steered to

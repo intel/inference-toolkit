@@ -10,7 +10,7 @@ import os
 import re
 from typing import Any
 
-from . import k8s, nri_policy, sizer
+from . import k8s, nri_policy, operator_policy, sizer
 from .config import Model, Sizing, is_uint, pick, text, truthy
 from .ui import abort, info, warn
 
@@ -468,7 +468,9 @@ def resolve_auto_cpu(policy: BestEffort, m: Model, tp: int) -> None:
 
     A deployed model keeps its CPU, so a re-deploy leaves the spec unchanged. Otherwise nri-balloons sizes it
     to the free balloon CPUs of tp NUMA nodes on the smallest schedulable node, and aborts below the category
-    default cpu; the other policies have no NUMA balloons to size against and take that default.
+    default cpu. cpu-pinning-operator does the same from the operator's per-CPU metric, and takes the default
+    for each of the tp NUMA nodes when that is not available. The other policies have no NUMA balloons to size
+    against and take that default.
     """
     if m.cpu != "auto":
         return
@@ -487,6 +489,19 @@ def resolve_auto_cpu(policy: BestEffort, m: Model, tp: int) -> None:
             abort(f"cpu: auto — only {cpu} free CPUs per NUMA node for {m.name} (tp={tp}, need >= {default}). "
                   "Undeploy a model, add a node, or pass --cpu.")
         m.cpu = str(cpu)
+    elif isinstance(policy, CpuPinningOperator):
+        # The operator's metric gives the free CPUs per NUMA node. Without it (no Prometheus that scrapes the
+        # operator at MM_PROMETHEUS_SERVICE), give each of the tp NUMA nodes the default rather than split it.
+        cpu = operator_policy.auto_cpu(tp, m.node)
+        if cpu is None:
+            m.cpu = str(whole_cpus(default) * tp)
+            warn(f"cpu: auto — no free-CPU data from the CPU Pinning Operator (Prometheus "
+                 f"{operator_policy.PROMETHEUS}); using {m.cpu} ({default} per NUMA node). Pass --cpu to size it.")
+        elif cpu < whole_cpus(default):
+            abort(f"cpu: auto — only {cpu} free CPUs for {m.name} on the NUMA nodes a tp={tp} replica takes "
+                  f"(need >= {default}). Undeploy a model, add a node, or pass --cpu.")
+        else:
+            m.cpu = str(cpu)
     else:
         m.cpu = default
     info(f"  CPU auto: {m.cpu} (tp={tp}, policy {policy.name})")

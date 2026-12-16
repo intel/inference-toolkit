@@ -300,6 +300,8 @@ Disabling NFD means those affinity rules cannot be satisfied.
 | `MM_INFERENCE_GATEWAY_SVC_NS` | Namespace of that gateway's Service, which LiteLLM calls (default: `MM_INFERENCE_GATEWAY_NS`, else `envoy-gateway-system`) |
 | `MM_CPU_POLICY` | Override `kubernetes_cpu_policy` for one invocation |
 | `MM_NRI_ENABLED` | Set `false` to skip NRI CPU-pinning annotations |
+| `MM_PROMETHEUS_SERVICE` | `cpu-pinning-operator`: the Prometheus `cpu: auto` reads free CPUs from, as `<namespace>/<service>:<port>` (default `monitoring/kube-prometheus-stack-prometheus:9090`) |
+| `MM_CPO_NAMESPACE` | `cpu-pinning-operator`: the operator's namespace, where its per-node BalloonsPolicies are (default `cpu-pinning-operator-system`) |
 | `MM_PREFLIGHT` | `warn` — report a placement shortfall (CPU or GPU pre-flight) but proceed |
 | `MM_SKIP_PREFLIGHT` | `1` — skip the placement pre-flight entirely |
 | `MM_NRI_PREFLIGHT` | Older name for `MM_PREFLIGHT`, still accepted |

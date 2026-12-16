@@ -1,0 +1,144 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+"""cpu: auto under the CPU Pinning Operator: free CPUs per NUMA node from its per-CPU metric."""
+from __future__ import annotations
+
+import json
+import sys
+import urllib.parse
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core import k8s, nri_policy, operator_policy, policy  # noqa: E402
+from core.config import Model  # noqa: E402
+
+# A 2-NUMA node as the operator writes its BalloonsPolicy: one leaf type per NUMA node,
+# balloon-span1 balances over them, balloon-span2 takes both.
+POLICY = {"spec": {"balloonTypes": [
+    {"name": "pkg0node0", "preferCloseToDevices": ["/sys/devices/system/node/node0"]},
+    {"name": "pkg1node1", "preferCloseToDevices": ["/sys/devices/system/node/node1"]},
+    {"name": "balloon-span1", "componentCreation": "balance-balloons",
+     "components": [{"balloonType": "pkg0node0"}, {"balloonType": "pkg1node1"}]},
+    {"name": "balloon-span2", "components": [{"balloonType": "pkg0node0"}, {"balloonType": "pkg1node1"}]},
+]}}
+
+
+def _node(name, max_span="2", enabled="true", ready="True"):
+    return {"metadata": {"name": name, "labels": {"cpu-pinning-operator.intel.com/balloons-enabled": enabled,
+                                                  "cpu-pinning-operator.intel.com/max-span": max_span}},
+            "spec": {}, "status": {"conditions": [{"type": "Ready", "status": ready}]}}
+
+
+def _cluster(monkeypatch, free, total=32, placed=(), pods=(), prometheus=True, nodes=None):
+    """free: {node: {numa: free CPUs}}. The fake answers kubectl get nodes / pods / BalloonsPolicy and the
+    Prometheus queries operator_policy makes through the service proxy."""
+    nri_policy.clear_cache()
+
+    def vector(by_numa):
+        return [{"metric": {"numa": str(n)}, "value": [0, str(c)]} for n, c in by_numa.items() if c]
+
+    def raw(path):
+        if not prometheus:
+            return ""
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)["query"][0]
+        node = q.split('node="')[1].split('"')[0]
+        if 'balloon="free"' in q:
+            result = vector(free[node])
+        elif "workload_pod" in q:
+            result = [{"metric": {"workload_pod": p}, "value": [0, "4"]} for p in placed]
+        else:
+            result = vector({n: total for n in free[node]})
+        return json.dumps({"status": "success", "data": {"resultType": "vector", "result": result}})
+
+    def kubectl(*a):
+        if a[:2] == ("get", "--raw"):
+            return raw(a[2])
+        return json.dumps(kubectl_json(*a) or {})
+
+    def kubectl_json(*a):
+        if a[:2] == ("get", "nodes"):
+            return {"items": nodes if nodes is not None else [_node(n) for n in free]}
+        if a[:2] == ("get", "pods"):
+            return {"items": list(pods)}
+        if a[:2] == ("get", nri_policy._BALLOONSPOLICY_CRD):
+            assert a[-1] == operator_policy.NAMESPACE
+            return POLICY if a[2].startswith("node.") else None
+        return None
+
+    monkeypatch.setattr(nri_policy, "_kubectl", kubectl)
+    monkeypatch.setattr(nri_policy, "_kubectl_json", kubectl_json)
+
+
+@pytest.mark.parametrize("tp, want", [(1, 1), (2, 2), (3, 4), (4, 4), (5, 8), (16, 8)])
+def test_span_follows_the_operator_snap(tp, want):
+    assert operator_policy.span(tp) == want
+
+
+def test_schedulable_nodes_need_the_operator_and_the_span(monkeypatch):
+    nodes = [_node("a"), _node("b", max_span="1"), _node("c", enabled="false"), _node("d", ready="False")]
+    _cluster(monkeypatch, {}, nodes=nodes)
+    assert operator_policy.schedulable_nodes(1) == ["a", "b"]
+    assert operator_policy.schedulable_nodes(2) == ["a"]
+
+
+@pytest.mark.parametrize("tp, want", [(1, 20), (2, 24)])
+def test_auto_cpu_takes_the_freest_numa_set(monkeypatch, tp, want):
+    # NUMA 0 has 20 free cores, NUMA 1 12: tp1 takes NUMA 0 whole, tp2 is limited by NUMA 1 (12 x 2).
+    _cluster(monkeypatch, {"w1": {0: 20, 1: 12}})
+    assert operator_policy.auto_cpu(tp) == want
+
+
+def test_auto_cpu_sizes_to_the_smallest_node(monkeypatch):
+    _cluster(monkeypatch, {"w1": {0: 20, 1: 20}, "w2": {0: 8, 1: 30}})
+    assert operator_policy.auto_cpu(1) == 20 and operator_policy.auto_cpu(2) == 16
+
+
+def test_a_numa_node_with_no_free_cpu_counts_as_zero(monkeypatch):
+    _cluster(monkeypatch, {"w1": {0: 0, 1: 6}})  # Prometheus returns no series for NUMA 0
+    assert operator_policy.free_per_numa("w1") == {0: 0, 1: 6}
+    assert operator_policy.auto_cpu(2) == 0
+
+
+def test_pods_the_metric_does_not_show_yet_are_taken_from_every_numa_node(monkeypatch):
+    pinned = {"cpu-pinning-operator.intel.com/pinned-by": "cpu-pinning-operator"}
+    pods = [{"metadata": {"name": "new", "annotations": pinned}, "status": {"phase": "Pending"},
+             "spec": {"containers": [{"resources": {"requests": {"cpu": "4"}}}]}},
+            {"metadata": {"name": "old", "annotations": pinned}, "status": {"phase": "Running"},
+             "spec": {"containers": [{"resources": {"requests": {"cpu": "8"}}}]}},
+            {"metadata": {"name": "other"}, "status": {"phase": "Running"},
+             "spec": {"containers": [{"resources": {"requests": {"cpu": "2"}}}]}}]
+    _cluster(monkeypatch, {"w1": {0: 20, 1: 12}}, placed=["old"], pods=pods)
+    assert operator_policy.free_per_numa("w1") == {0: 16, 1: 8}  # only "new" is unplaced and pinned
+
+
+def test_auto_cpu_is_unknown_without_prometheus(monkeypatch):
+    _cluster(monkeypatch, {"w1": {0: 20, 1: 20}}, prometheus=False)
+    assert operator_policy.auto_cpu(1) is None
+
+
+def _auto(monkeypatch, tp):
+    monkeypatch.setattr(k8s, "out", lambda *a: "")  # not deployed yet
+    m = Model(name="m", namespace="n", kind="LLMInferenceService", cpu="auto")  # catalog default cpu: 8
+    policy.resolve_auto_cpu(policy.CpuPinningOperator(), m, tp)
+    return m.cpu
+
+
+def test_resolve_auto_cpu_sizes_from_the_operator(monkeypatch):
+    _cluster(monkeypatch, {"w1": {0: 20, 1: 12}})
+    assert _auto(monkeypatch, 2) == "24"
+
+
+def test_resolve_auto_cpu_without_prometheus_gives_each_numa_node_the_default(monkeypatch, capsys):
+    _cluster(monkeypatch, {"w1": {0: 20, 1: 20}}, prometheus=False)
+    assert _auto(monkeypatch, 2) == "16"
+    assert "no free-CPU data from the CPU Pinning Operator" in capsys.readouterr().err
+
+
+def test_resolve_auto_cpu_refuses_below_the_default(monkeypatch):
+    _cluster(monkeypatch, {"w1": {0: 4, 1: 20}})
+    assert _auto(monkeypatch, 2) == "8"  # 4 per NUMA node x 2 = the default: fits
+    _cluster(monkeypatch, {"w1": {0: 3, 1: 20}})
+    with pytest.raises(SystemExit):
+        _auto(monkeypatch, 2)  # 3 x 2 = 6 < 8

@@ -1,5 +1,9 @@
 # Intel® Inference Toolkit documentation
 
+<p align="center">
+  <img src="assets/banner.jpg" alt="Intel® Inference Toolkit">
+</p>
+
 Start with the table. Each row is one job and one page. The sections under it are the same pages, grouped by folder, for when you already know the area.
 
 > **Toolkit Manager** installs, upgrades and tears down Intel® Inference Toolkit. Clone [that repository](https://github.com/intel/toolkit-manager), run every command from its root, and `init inference` clones this repository under `ext/`. New here? Read [Meet](overview/meet.md), then [Prerequisites](getting-started/prerequisites.md) and the [Quickstart](getting-started/quickstart.md).

@@ -115,9 +115,33 @@ def adapt_llmisvc(manifest: str) -> str:
         annotations = doc.get("spec", {}).pop("annotations", None)
         if annotations:
             doc["metadata"]["annotations"] = {**doc["metadata"].get("annotations", {}), **annotations}
+            _operator_span_env(doc, annotations)
     if is_openshift():
         _openshift_ai_template(doc)
     return yaml.safe_dump(doc, sort_keys=False, default_flow_style=False, width=1 << 16)
+
+
+# The CPU Pinning Operator's default policy reads a pod's span (NUMA nodes) from this annotation,
+# then from --tensor-parallel-size in the container args, then from this env var.
+OPERATOR_TP_ANNOTATION = "cpu-pinning-operator.intel.com/tp"
+OPERATOR_TP_ENV = "VLLM_TENSOR_PARALLEL_SIZE"
+
+
+def _operator_span_env(doc: dict, annotations: dict) -> None:
+    """Where the operator's TP annotation cannot reach the pod (v1alpha1), give the main container the env
+    var it reads next: the args do not carry the TP either, since on OpenShift they go into
+    VLLM_ADDITIONAL_ARGS. Without it a TP 2 pod lands in a one-NUMA balloon and vLLM stops with "Not enough
+    allowed NUMA nodes". vLLM itself ignores the variable, with a warning. An explicit value (--env) wins."""
+    tp = annotations.get(OPERATOR_TP_ANNOTATION)
+    if not tp:
+        return
+    main = next((c for c in doc.get("spec", {}).get("template", {}).get("containers", [])
+                 if c.get("name") == "main"), None)
+    if main is None:
+        return
+    env = main.setdefault("env", [])
+    if not any(e.get("name") == OPERATOR_TP_ENV for e in env):
+        env.append({"name": OPERATOR_TP_ENV, "value": str(tp)})
 
 
 def _openshift_ai_template(doc: dict) -> None:

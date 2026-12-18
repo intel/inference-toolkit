@@ -736,6 +736,38 @@ def test_openshift_llmisvc_keeps_given_vllm_args(monkeypatch):
                             "'/etc/chat-template/a b.jinja' --enable-auto-tool-choice --tool-call-parser hermes"}]
 
 
+@pytest.mark.parametrize("platform_name, given, want", [
+    ("openshift", None, "2"),     # the annotation does not reach the pod, so the env var carries the TP
+    ("kubernetes", None, "2"),    # v1alpha1 on Kubernetes drops it the same way
+    ("openshift", "4", "4"),      # an explicit --env value wins
+])
+def test_v1alpha1_passes_operator_tp_as_env(monkeypatch, platform_name, given, want):
+    # The CPU Pinning Operator reads the span from its annotation, then the args, then VLLM_TENSOR_PARALLEL_SIZE.
+    import yaml
+    from core import platform
+    monkeypatch.setenv("MM_PLATFORM", platform_name)
+    monkeypatch.setenv("MM_LLMISVC_API_VERSION", "v1alpha1")
+    doc = yaml.safe_load(platform.adapt(LLMISVC))
+    doc["spec"]["annotations"] = {"cpu-policy.model-manager.io/type": "cpu-pinning-operator",
+                                  "cpu-pinning-operator.intel.com/tp": "2"}
+    if given:
+        doc["spec"]["template"]["containers"][0]["env"] = [{"name": "VLLM_TENSOR_PARALLEL_SIZE", "value": given}]
+    out = yaml.safe_load(platform.adapt_llmisvc(yaml.safe_dump(doc)))
+    env = {e["name"]: e["value"] for e in out["spec"]["template"]["containers"][0].get("env", [])}
+    assert out["metadata"]["annotations"]["cpu-pinning-operator.intel.com/tp"] == "2"
+    assert env["VLLM_TENSOR_PARALLEL_SIZE"] == want
+
+
+def test_v1alpha1_without_operator_tp_adds_no_env(monkeypatch):
+    # nri-balloons annotations move as before, with no operator env var.
+    import yaml
+    from core import platform
+    monkeypatch.setenv("MM_PLATFORM", "kubernetes")
+    monkeypatch.setenv("MM_LLMISVC_API_VERSION", "v1alpha1")
+    main = yaml.safe_load(platform.adapt_llmisvc(platform.adapt(LLMISVC)))["spec"]["template"]["containers"][0]
+    assert all(e["name"] != "VLLM_TENSOR_PARALLEL_SIZE" for e in main.get("env", []))
+
+
 def test_kubernetes_llmisvc_unchanged(monkeypatch):
     from core import platform
     monkeypatch.setenv("MM_PLATFORM", "kubernetes")
@@ -1982,6 +2014,23 @@ def test_repo_root_found_by_either_installer_name(monkeypatch, tmp_path, install
     monkeypatch.setattr(config, "MM_DIR", mm_dir)
     monkeypatch.delenv("MM_GLOBAL_CONFIG_SEARCH", raising=False)
     assert config._repo_roots()[0] == tmp_path / "checkout"
+
+
+def test_cpu_pinning_operator_is_selected_by_env_and_detected_by_its_cluster_config(monkeypatch):
+    monkeypatch.delenv("MM_NRI_ENABLED", raising=False)
+    monkeypatch.setenv("MM_CPU_POLICY", "cpu-pinning-operator")
+    assert isinstance(policy.resolve_policy("", ""), policy.CpuPinningOperator)
+
+    monkeypatch.delenv("MM_CPU_POLICY")
+    monkeypatch.setattr(k8s, "out", lambda *a: "w1" if a[:2] == ("get", "nodes") else "")
+    monkeypatch.setattr(k8s, "succeeds", lambda *a: "balloonsclusterconfigs.cpu-pinning-operator.intel.com" in a)
+    chosen = policy.resolve_policy("", "")
+    assert isinstance(chosen, policy.CpuPinningOperator)
+    # The webhook adds the balloon annotation; the manifest records the policy and the span (TP) it reads.
+    m = Model.__new__(Model)
+    m.cpu = "8"
+    assert chosen.annotations(m, 2) == ({"cpu-policy.model-manager.io/type": "cpu-pinning-operator",
+                                         "cpu-pinning-operator.intel.com/tp": "2"}, "8")
 
 
 @pytest.mark.parametrize("shipped, env_copy, want", [

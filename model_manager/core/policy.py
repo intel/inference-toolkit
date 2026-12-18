@@ -10,7 +10,7 @@ import os
 import re
 from typing import Any
 
-from . import k8s, nri_policy, sizer
+from . import k8s, nri_policy, operator_policy, sizer
 from .config import Model, Sizing, is_uint, pick, text, truthy
 from .ui import abort, info, warn
 
@@ -213,19 +213,44 @@ class KubeletStatic(BestEffort):
                 "(proceed anyway) or MM_SKIP_PREFLIGHT=1 (skip check).")
 
 
+class CpuPinningOperator(BestEffort):
+    """intel/cpu-pinning-operator: its admission webhook annotates the pod and the NRI balloons plugin pins it,
+    so the manifest carries no balloon annotation; the operator's own capacity check stands in for the pre-flight.
+    The TP goes on the pod as the operator's span annotation: a runtime with args_env
+    (intel-inference-microservices) passes the engine args in an env var, where the webhook's
+    --tensor-parallel-size regex never sees them, and a TP 2 pod would land in a one-NUMA balloon that
+    vLLM's thread auto-bind refuses. Where the annotation cannot reach the pod (v1alpha1), platform.adapt_llmisvc
+    also sets VLLM_TENSOR_PARALLEL_SIZE."""
+    name = "cpu-pinning-operator"
+    label = "operator"
+
+    def annotations(self, m: Model, tp: int) -> tuple[dict, str]:
+        # The operator pins only whole-core, request = limit containers; it skips a fractional CPU silently.
+        cpu = str(whole_cpus(m.cpu))
+        if cpu != str(m.cpu):
+            warn(f"CPU {m.cpu} rounded up to {cpu} whole cores: the CPU Pinning Operator pins whole cores only.")
+        return {f"{ANN}/type": self.name, "cpu-pinning-operator.intel.com/tp": str(tp)}, cpu
+
+
 class GpuRuntime(BestEffort):
     """device: gpu runtimes carry no CPU pinning: balloons and static-CPU alignment are Xeon placement
     controls, and the accelerator resource limit does the scheduling. The pod is rendered without a CPU
-    limit (Burstable), so kubelet's static CPU manager does not pin it either. Never selected by --cpu-policy."""
+    limit (Burstable), so kubelet's static CPU manager does not pin it either. Never selected by --cpu-policy.
+    The exception is the CPU Pinning Operator (pin): it puts any device pod in its balloon-device, but only one
+    whose CPU request equals its limit in whole cores."""
     name = "n/a (GPU runtime — no CPU pinning)"
     label = "GPU"
 
-    def __init__(self, pvc: str) -> None:
+    def __init__(self, pvc: str, pin: bool = False) -> None:
         """pvc: the model-store claim. rolls: deploy clears it when only spec.replicas changes, so the pods stay.
         slots: per node, how many new replicas its free GPUs take, once preflight has counted them."""
-        self.pvc, self.rolls, self.download_nodes, self.slots = pvc, True, (), None
+        self.pvc, self.rolls, self.download_nodes, self.slots, self.pin = pvc, True, (), None, pin
+        if pin:
+            self.name = "cpu-pinning-operator (GPU: balloon-device)"
 
     def annotations(self, m: Model, tp: int) -> tuple[dict, str]:
+        if self.pin:
+            return {f"{ANN}/type": CpuPinningOperator.name}, str(whole_cpus(m.cpu))
         return {}, m.cpu
 
     def preflight(self, m: Model, tp: int) -> list[str]:
@@ -296,7 +321,7 @@ class GpuRuntime(BestEffort):
                 "with MM_PREFLIGHT=warn (proceed anyway) or MM_SKIP_PREFLIGHT=1 (skip check).")
 
 
-POLICIES = {p.name: p for p in (NriBalloons, KubeletStatic, BestEffort)}
+POLICIES = {p.name: p for p in (NriBalloons, CpuPinningOperator, KubeletStatic, BestEffort)}
 
 
 def _gpu_usage(pods: list, m: Model, resource: str) -> tuple[dict, dict, int]:
@@ -405,30 +430,45 @@ def whole_cpus(cpu: str, floor: bool = False) -> int:
     return math.floor(value) if floor else math.ceil(value)
 
 
-def resolve_policy(requested: str, node: str) -> BestEffort:
+def detect_policy(requested: str, node: str, quiet: bool = False) -> str:
+    """The CPU policy name, in this order: --cpu-policy, MM_CPU_POLICY, the legacy MM_NRI_ENABLED=false opt-out,
+    then what the cluster runs: kubelet's static CPU manager on the node, the NRI balloons DaemonSet, the CPU
+    Pinning Operator, else best-effort. quiet: no messages (the GPU path asks only which policy applies)."""
+    say_info, say_warn = (lambda _: None, lambda _: None) if quiet else (info, warn)
     if requested and requested not in POLICIES:
-        abort(f"Invalid --cpu-policy '{requested}'. Valid: nri-balloons, kubelet-static, best-effort.")
+        abort(f"Invalid --cpu-policy '{requested}'. Valid: nri-balloons, cpu-pinning-operator, kubelet-static, best-effort.")
     env_policy = os.environ.get("MM_CPU_POLICY", "")
     if not requested and env_policy:
         requested = env_policy.lower() if env_policy.lower() in POLICIES else ""
         if not requested:
-            warn(f"Invalid MM_CPU_POLICY='{env_policy}' — ignoring, falling back to auto-detection.")
+            say_warn(f"Invalid MM_CPU_POLICY='{env_policy}' — ignoring, falling back to auto-detection.")
     nri_enabled = os.environ.get("MM_NRI_ENABLED", "")
     if not requested and nri_enabled and not truthy(nri_enabled):
-        requested = "best-effort"
-        info(f"MM_NRI_ENABLED={nri_enabled} — CPU pinning disabled (best-effort).")
-    if not requested:
-        node = probe_node(node)
-        if node and pick(kubelet_config(node), "cpuManagerPolicy") == "static":
-            requested = "kubelet-static"
-            info(f"Detected kubelet static CPU manager on '{node}' — using kubelet-static.")
-        elif k8s.succeeds("get", "daemonset", "nri-resource-policy-balloons", "-n", "kube-system", "-o", "name"):
-            requested = "nri-balloons"
-        else:
-            requested = "best-effort"
-            warn("No CPU-pinning mechanism detected (no NRI balloons DaemonSet, kubelet cpuManagerPolicy is not "
-                 "static) — deploying best-effort, without CPU pinning.")
-    return POLICIES[requested]()
+        say_info(f"MM_NRI_ENABLED={nri_enabled} — CPU pinning disabled (best-effort).")
+        return "best-effort"
+    if requested:
+        return requested
+    node = probe_node(node)
+    if node and pick(kubelet_config(node), "cpuManagerPolicy") == "static":
+        say_info(f"Detected kubelet static CPU manager on '{node}' — using kubelet-static.")
+        return "kubelet-static"
+    if k8s.succeeds("get", "daemonset", "nri-resource-policy-balloons", "-n", "kube-system", "-o", "name"):
+        return "nri-balloons"
+    if k8s.succeeds("get", "balloonsclusterconfigs.cpu-pinning-operator.intel.com", "cluster", "-o", "name"):
+        return "cpu-pinning-operator"
+    say_warn("No CPU-pinning mechanism detected (no NRI balloons DaemonSet or CPU Pinning Operator, kubelet "
+             "cpuManagerPolicy is not static) — deploying best-effort, without CPU pinning.")
+    return "best-effort"
+
+
+def resolve_policy(requested: str, node: str) -> BestEffort:
+    return POLICIES[detect_policy(requested, node)]()
+
+
+def operator_pins_gpu(requested: str, node: str = "") -> bool:
+    """Whether GPU pods get a whole-core CPU limit for the CPU Pinning Operator: when the policy CPU models would
+    take is that one (detect_policy, same order). The other CPU policies never pin a GPU pod."""
+    return detect_policy(requested, node, quiet=True) == CpuPinningOperator.name
 
 
 def resolve_auto_cpu(policy: BestEffort, m: Model, tp: int) -> None:
@@ -436,7 +476,9 @@ def resolve_auto_cpu(policy: BestEffort, m: Model, tp: int) -> None:
 
     A deployed model keeps its CPU, so a re-deploy leaves the spec unchanged. Otherwise nri-balloons sizes it
     to the free balloon CPUs of tp NUMA nodes on the smallest schedulable node, and aborts below the category
-    default cpu; the other policies have no NUMA balloons to size against and take that default.
+    default cpu. cpu-pinning-operator does the same from the operator's per-CPU metric, and takes the default
+    for each of the tp NUMA nodes when that is not available. The other policies have no NUMA balloons to size
+    against and take that default.
     """
     if m.cpu != "auto":
         return
@@ -455,6 +497,19 @@ def resolve_auto_cpu(policy: BestEffort, m: Model, tp: int) -> None:
             abort(f"cpu: auto — only {cpu} free CPUs per NUMA node for {m.name} (tp={tp}, need >= {default}). "
                   "Undeploy a model, add a node, or pass --cpu.")
         m.cpu = str(cpu)
+    elif isinstance(policy, CpuPinningOperator):
+        # The operator's metric gives the free CPUs per NUMA node. Without it (no Prometheus that scrapes the
+        # operator at MM_PROMETHEUS_SERVICE), give each of the tp NUMA nodes the default rather than split it.
+        cpu = operator_policy.auto_cpu(tp, m.node)
+        if cpu is None:
+            m.cpu = str(whole_cpus(default) * tp)
+            warn(f"cpu: auto — no free-CPU data from the CPU Pinning Operator (Prometheus "
+                 f"{operator_policy.PROMETHEUS}); using {m.cpu} ({default} per NUMA node). Pass --cpu to size it.")
+        elif cpu < whole_cpus(default):
+            abort(f"cpu: auto — only {cpu} free CPUs for {m.name} on the NUMA nodes a tp={tp} replica takes "
+                  f"(need >= {default}). Undeploy a model, add a node, or pass --cpu.")
+        else:
+            m.cpu = str(cpu)
     else:
         m.cpu = default
     info(f"  CPU auto: {m.cpu} (tp={tp}, policy {policy.name})")

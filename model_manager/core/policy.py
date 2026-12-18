@@ -430,44 +430,45 @@ def whole_cpus(cpu: str, floor: bool = False) -> int:
     return math.floor(value) if floor else math.ceil(value)
 
 
-def resolve_policy(requested: str, node: str) -> BestEffort:
+def detect_policy(requested: str, node: str, quiet: bool = False) -> str:
+    """The CPU policy name, in this order: --cpu-policy, MM_CPU_POLICY, the legacy MM_NRI_ENABLED=false opt-out,
+    then what the cluster runs: kubelet's static CPU manager on the node, the NRI balloons DaemonSet, the CPU
+    Pinning Operator, else best-effort. quiet: no messages (the GPU path asks only which policy applies)."""
+    say_info, say_warn = (lambda _: None, lambda _: None) if quiet else (info, warn)
     if requested and requested not in POLICIES:
         abort(f"Invalid --cpu-policy '{requested}'. Valid: nri-balloons, cpu-pinning-operator, kubelet-static, best-effort.")
     env_policy = os.environ.get("MM_CPU_POLICY", "")
     if not requested and env_policy:
         requested = env_policy.lower() if env_policy.lower() in POLICIES else ""
         if not requested:
-            warn(f"Invalid MM_CPU_POLICY='{env_policy}' — ignoring, falling back to auto-detection.")
+            say_warn(f"Invalid MM_CPU_POLICY='{env_policy}' — ignoring, falling back to auto-detection.")
     nri_enabled = os.environ.get("MM_NRI_ENABLED", "")
     if not requested and nri_enabled and not truthy(nri_enabled):
-        requested = "best-effort"
-        info(f"MM_NRI_ENABLED={nri_enabled} — CPU pinning disabled (best-effort).")
-    if not requested:
-        node = probe_node(node)
-        if node and pick(kubelet_config(node), "cpuManagerPolicy") == "static":
-            requested = "kubelet-static"
-            info(f"Detected kubelet static CPU manager on '{node}' — using kubelet-static.")
-        elif k8s.succeeds("get", "daemonset", "nri-resource-policy-balloons", "-n", "kube-system", "-o", "name"):
-            requested = "nri-balloons"
-        elif k8s.succeeds("get", "balloonsclusterconfigs.cpu-pinning-operator.intel.com", "cluster", "-o", "name"):
-            requested = "cpu-pinning-operator"
-        else:
-            requested = "best-effort"
-            warn("No CPU-pinning mechanism detected (no NRI balloons DaemonSet or CPU Pinning Operator, kubelet "
-                 "cpuManagerPolicy is not static) — deploying best-effort, without CPU pinning.")
-    return POLICIES[requested]()
+        say_info(f"MM_NRI_ENABLED={nri_enabled} — CPU pinning disabled (best-effort).")
+        return "best-effort"
+    if requested:
+        return requested
+    node = probe_node(node)
+    if node and pick(kubelet_config(node), "cpuManagerPolicy") == "static":
+        say_info(f"Detected kubelet static CPU manager on '{node}' — using kubelet-static.")
+        return "kubelet-static"
+    if k8s.succeeds("get", "daemonset", "nri-resource-policy-balloons", "-n", "kube-system", "-o", "name"):
+        return "nri-balloons"
+    if k8s.succeeds("get", "balloonsclusterconfigs.cpu-pinning-operator.intel.com", "cluster", "-o", "name"):
+        return "cpu-pinning-operator"
+    say_warn("No CPU-pinning mechanism detected (no NRI balloons DaemonSet or CPU Pinning Operator, kubelet "
+             "cpuManagerPolicy is not static) — deploying best-effort, without CPU pinning.")
+    return "best-effort"
 
 
-def operator_pins_gpu(requested: str) -> bool:
-    """Whether GPU pods get a whole-core CPU limit for the CPU Pinning Operator: the policy asked for, else whether
-    the cluster runs the operator. The other CPU policies never pin a GPU pod."""
-    chosen = requested or os.environ.get("MM_CPU_POLICY", "").lower()
-    if chosen:
-        return chosen == CpuPinningOperator.name
-    nri_enabled = os.environ.get("MM_NRI_ENABLED", "")
-    if nri_enabled and not truthy(nri_enabled):  # the legacy opt-out, as resolve_policy honours it for CPU models
-        return False
-    return k8s.succeeds("get", "balloonsclusterconfigs.cpu-pinning-operator.intel.com", "cluster", "-o", "name")
+def resolve_policy(requested: str, node: str) -> BestEffort:
+    return POLICIES[detect_policy(requested, node)]()
+
+
+def operator_pins_gpu(requested: str, node: str = "") -> bool:
+    """Whether GPU pods get a whole-core CPU limit for the CPU Pinning Operator: when the policy CPU models would
+    take is that one (detect_policy, same order). The other CPU policies never pin a GPU pod."""
+    return detect_policy(requested, node, quiet=True) == CpuPinningOperator.name
 
 
 def resolve_auto_cpu(policy: BestEffort, m: Model, tp: int) -> None:

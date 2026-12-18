@@ -181,16 +181,36 @@ def test_cpu_is_rounded_up_to_whole_cores(cpu, want, capsys):
     assert ("rounded up" in capsys.readouterr().err) == (cpu != want)
 
 
-@pytest.mark.parametrize("env, requested, want", [
-    ({"MM_NRI_ENABLED": "false"}, "", False),                                        # the legacy opt-out wins
-    ({"MM_NRI_ENABLED": "false", "MM_CPU_POLICY": "cpu-pinning-operator"}, "", True),  # an explicit policy still wins
-    ({"MM_NRI_ENABLED": "false"}, "cpu-pinning-operator", True),
-    ({}, "", True),                                                                  # detected
+@pytest.mark.parametrize("env, requested, cluster, want", [
+    # The GPU path follows the CPU models' policy: kubelet-static, then NRI balloons, then the operator.
+    ({}, "", {"operator"}, True),
+    ({}, "", {"operator", "nri"}, False),                 # both installed: CPU models take nri-balloons
+    ({}, "", {"operator", "static"}, False),              # static CPU manager on the node wins
+    ({}, "", set(), False),
+    ({"MM_NRI_ENABLED": "false"}, "", {"operator"}, False),                                       # legacy opt-out
+    ({"MM_NRI_ENABLED": "false", "MM_CPU_POLICY": "cpu-pinning-operator"}, "", {"nri"}, True),     # explicit wins
+    ({}, "cpu-pinning-operator", {"nri"}, True),
+    ({"MM_CPU_POLICY": "nri-balloons"}, "", {"operator"}, False),
 ])
-def test_gpu_pinning_honours_the_nri_opt_out(monkeypatch, env, requested, want):
+def test_gpu_pinning_follows_the_cpu_policy_detection(monkeypatch, capsys, env, requested, cluster, want):
     for k in ("MM_NRI_ENABLED", "MM_CPU_POLICY"):
         monkeypatch.delenv(k, raising=False)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
-    monkeypatch.setattr(k8s, "succeeds", lambda *a: True)  # the cluster runs the operator
-    assert policy.operator_pins_gpu(requested) is want
+    monkeypatch.setattr(policy, "probe_node", lambda node="": "w1")
+    monkeypatch.setattr(policy, "kubelet_config", lambda node: {"cpuManagerPolicy": "static" if "static" in cluster else "none"})
+    monkeypatch.setattr(k8s, "succeeds", lambda *a: ("nri" in cluster and "daemonset" in a)
+                        or ("operator" in cluster and any("cpu-pinning-operator" in x for x in a)))
+    assert policy.operator_pins_gpu(requested, "w1") is want
+    assert policy.resolve_policy(requested, "w1").name.startswith("cpu-pinning-operator") is want  # same answer
+    capsys.readouterr()
+
+
+def test_the_gpu_check_prints_nothing(monkeypatch, capsys):
+    for k in ("MM_NRI_ENABLED", "MM_CPU_POLICY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(policy, "probe_node", lambda node="": "w1")
+    monkeypatch.setattr(policy, "kubelet_config", lambda node: {"cpuManagerPolicy": "none"})
+    monkeypatch.setattr(k8s, "succeeds", lambda *a: False)
+    assert policy.operator_pins_gpu("", "w1") is False
+    assert capsys.readouterr().err == ""  # not the CPU path's "deploying best-effort" warning

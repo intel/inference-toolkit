@@ -617,7 +617,7 @@ def deploy(o: Options, target: str) -> None:
         info(f"  GPUs: {m.gpus} x {m.accel_resource}")
     if m.node:
         info(f"  Node: {m.node}")
-    policy = (GpuRuntime(catalog.pvc, operator_pins_gpu(o.cpu_policy)) if m.gpu
+    policy = (GpuRuntime(catalog.pvc, operator_pins_gpu(o.cpu_policy, m.node)) if m.gpu
               else resolve_policy(o.cpu_policy, m.node))
     info(f"  CPU policy: {policy.name}")
     resolve_auto_cpu(policy, m, tp)

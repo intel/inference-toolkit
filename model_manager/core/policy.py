@@ -225,7 +225,11 @@ class CpuPinningOperator(BestEffort):
     label = "operator"
 
     def annotations(self, m: Model, tp: int) -> tuple[dict, str]:
-        return {f"{ANN}/type": self.name, "cpu-pinning-operator.intel.com/tp": str(tp)}, m.cpu
+        # The operator pins only whole-core, request = limit containers; it skips a fractional CPU silently.
+        cpu = str(whole_cpus(m.cpu))
+        if cpu != str(m.cpu):
+            warn(f"CPU {m.cpu} rounded up to {cpu} whole cores: the CPU Pinning Operator pins whole cores only.")
+        return {f"{ANN}/type": self.name, "cpu-pinning-operator.intel.com/tp": str(tp)}, cpu
 
 
 class GpuRuntime(BestEffort):
@@ -460,6 +464,9 @@ def operator_pins_gpu(requested: str) -> bool:
     chosen = requested or os.environ.get("MM_CPU_POLICY", "").lower()
     if chosen:
         return chosen == CpuPinningOperator.name
+    nri_enabled = os.environ.get("MM_NRI_ENABLED", "")
+    if nri_enabled and not truthy(nri_enabled):  # the legacy opt-out, as resolve_policy honours it for CPU models
+        return False
     return k8s.succeeds("get", "balloonsclusterconfigs.cpu-pinning-operator.intel.com", "cluster", "-o", "name")
 
 

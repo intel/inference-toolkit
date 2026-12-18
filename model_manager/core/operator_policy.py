@@ -78,14 +78,15 @@ def _by_numa(result: list[dict]) -> dict[int, int]:
     return {int(r["metric"]["numa"]): int(float(r["value"][1])) for r in result if "numa" in r.get("metric", {})}
 
 
-def _unplaced_cpu(node: str, placed: set[str]) -> int:
+def _unplaced_cpu(node: str, placed: set[tuple[str, str]]) -> int:
     """CPUs requested by pods the operator pinned on `node` that its metric does not show yet (scraped every
     30 s or so): they could land on any NUMA node, so the caller takes them from every one."""
     pods = nri_policy._kubectl_json("get", "pods", "-A", "--field-selector", f"spec.nodeName={node}") or {}
     millis = 0
     for pod in pods.get("items") or []:
         meta = pod.get("metadata") or {}
-        if (pod.get("status") or {}).get("phase") not in ("Running", "Pending") or meta.get("name") in placed:
+        if ((pod.get("status") or {}).get("phase") not in ("Running", "Pending")
+                or (meta.get("namespace", ""), meta.get("name", "")) in placed):
             continue
         if _PINNED_BY not in (meta.get("annotations") or {}):
             continue
@@ -96,30 +97,38 @@ def _unplaced_cpu(node: str, placed: set[str]) -> int:
 
 
 def free_per_numa(node: str) -> dict[int, int] | None:
-    """Free pinnable CPUs per NUMA node of `node` (physical cores in physical-cores mode). The operator's
-    replicas each export the metric, hence the max by (cpu). None when Prometheus has no series for it."""
-    sel = f'{_METRIC}{{node="{node}"}}'
-    total = _query(f"count by (numa) (max by (cpu, numa) ({sel}))")
+    """Free pinnable CPUs per NUMA node of `node` (physical cores in physical-cores mode). The operator's leader
+    exports the metric; around a leader change two replicas can disagree, so the max by (cpu) de-duplicates and a
+    CPU any of them reports taken does not count as free. None when Prometheus has no series for the node."""
+    total = _query(f'count by (numa) (max by (cpu, numa) ({_METRIC}{{node="{node}"}}))')
     if not total:
         return None
-    free = _query(f'count by (numa) (max by (cpu, numa) ({_METRIC}{{node="{node}",balloon="free"}}))')
-    placed = _query(f'count by (workload_pod) (max by (cpu, workload_pod) '
+    free = _query(f'count by (numa) (max by (cpu, numa) ({_METRIC}{{node="{node}",balloon="free"}}) '
+                  f'unless on (cpu) max by (cpu) ({_METRIC}{{node="{node}",balloon!="free"}}))')
+    placed = _query(f'count by (workload_namespace, workload_pod) (max by (cpu, workload_namespace, workload_pod) '
                     f'({_METRIC}{{node="{node}",workload_pod!=""}}))')
     if free is None or placed is None:
         return None
     counts = {n: 0 for n in _by_numa(total)} | _by_numa(free)
-    unplaced = _unplaced_cpu(node, {r["metric"].get("workload_pod", "") for r in placed})
+    unplaced = _unplaced_cpu(node, {(r["metric"].get("workload_namespace", ""), r["metric"].get("workload_pod", ""))
+                                    for r in placed})
     return {n: max(0, c - unplaced) for n, c in counts.items()}
 
 
 def auto_cpu(tp: int, node: str = "") -> int | None:
     """CPU for a `cpu: auto` model, as nri_policy.auto_cpu sizes it: the most one replica can still get on
     the node with the least room, its best NUMA set split evenly. 0 = no node has room or none takes the
-    span; None = the free CPUs are unknown on every candidate node (no Prometheus, or no operator metric)."""
+    span (also when no node is a candidate); None = the free CPUs are unknown on every candidate node (no Prometheus,
+    or no operator metric)."""
     balloon = f"balloon-span{span(tp)}"
+    candidates = [node] if node else schedulable_nodes(tp)
+    if not candidates:
+        nri_policy._warn(f"cpu-pinning-operator: no Ready node the operator pins takes a span-{span(tp)} balloon "
+                         f"(tp={tp}; see the nodes' cpu-pinning-operator.intel.com/max-span label)")
+        return 0
     sizes: list[int] = []
     known = False
-    for n in [node] if node else schedulable_nodes(tp):
+    for n in candidates:
         free = free_per_numa(n)
         if free is None:
             continue

@@ -124,8 +124,9 @@ not as container args, so without it a TP 2 pod gets a one-NUMA balloon and vLLM
 annotations stay on the object and never reach the pod, so model-manager also sets
 `VLLM_TENSOR_PARALLEL_SIZE` on the `main` container, which the webhook reads next; vLLM logs it
 as an unknown environment variable and ignores it. An explicit `--env VLLM_TENSOR_PARALLEL_SIZE`
-wins. model-manager runs no placement pre-flight under this policy; the operator's own
-capacity check applies. With no `MM_CPU_POLICY`, model-manager picks this policy when the
+wins. The operator pins only containers whose CPU request equals the limit in whole cores, so
+model-manager rounds a fractional `--cpu` up (`7500m` → 8) and says so. model-manager runs no
+placement pre-flight under this policy; the operator's own capacity check applies. With no `MM_CPU_POLICY`, model-manager picks this policy when the
 cluster has `BalloonsClusterConfig/cluster`.
 
 `cpu: auto` is sized the way `nri-balloons` sizes it: the free CPUs of the best NUMA node set a

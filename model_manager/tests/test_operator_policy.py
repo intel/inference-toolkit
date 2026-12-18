@@ -33,8 +33,9 @@ def _node(name, max_span="2", enabled="true", ready="True"):
 
 def _cluster(monkeypatch, free, total=32, placed=(), pods=(), prometheus=True, nodes=None):
     """free: {node: {numa: free CPUs}}. The fake answers kubectl get nodes / pods / BalloonsPolicy and the
-    Prometheus queries operator_policy makes through the service proxy."""
+    Prometheus queries operator_policy makes through the service proxy; it returns the queries it saw."""
     nri_policy.clear_cache()
+    queries: list[str] = []
 
     def vector(by_numa):
         return [{"metric": {"numa": str(n)}, "value": [0, str(c)]} for n, c in by_numa.items() if c]
@@ -43,11 +44,13 @@ def _cluster(monkeypatch, free, total=32, placed=(), pods=(), prometheus=True, n
         if not prometheus:
             return ""
         q = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)["query"][0]
+        queries.append(q)
         node = q.split('node="')[1].split('"')[0]
         if 'balloon="free"' in q:
             result = vector(free[node])
         elif "workload_pod" in q:
-            result = [{"metric": {"workload_pod": p}, "value": [0, "4"]} for p in placed]
+            result = [{"metric": {"workload_namespace": ns, "workload_pod": p}, "value": [0, "4"]}
+                      for ns, p in (x if isinstance(x, tuple) else ("", x) for x in placed)]
         else:
             result = vector({n: total for n in free[node]})
         return json.dumps({"status": "success", "data": {"resultType": "vector", "result": result}})
@@ -69,6 +72,7 @@ def _cluster(monkeypatch, free, total=32, placed=(), pods=(), prometheus=True, n
 
     monkeypatch.setattr(nri_policy, "_kubectl", kubectl)
     monkeypatch.setattr(nri_policy, "_kubectl_json", kubectl_json)
+    return queries
 
 
 @pytest.mark.parametrize("tp, want", [(1, 1), (2, 2), (3, 4), (4, 4), (5, 8), (16, 8)])
@@ -142,3 +146,51 @@ def test_resolve_auto_cpu_refuses_below_the_default(monkeypatch):
     _cluster(monkeypatch, {"w1": {0: 3, 1: 20}})
     with pytest.raises(SystemExit):
         _auto(monkeypatch, 2)  # 3 x 2 = 6 < 8
+
+
+def test_a_cpu_any_replica_reports_taken_is_not_free(monkeypatch):
+    # Around a leader change two replicas can disagree; the free count excludes what either reports taken.
+    queries = _cluster(monkeypatch, {"w1": {0: 20, 1: 12}})
+    operator_policy.free_per_numa("w1")
+    free_q = next(q for q in queries if 'balloon="free"' in q)
+    assert 'unless on (cpu)' in free_q and 'balloon!="free"' in free_q
+
+
+def test_pods_are_matched_by_namespace_and_name(monkeypatch):
+    # ns-a/model is in the metric; the newly pinned ns-b/model is not, so it still counts against every NUMA node.
+    pinned = {"cpu-pinning-operator.intel.com/pinned-by": "cpu-pinning-operator"}
+    pods = [{"metadata": {"name": "model", "namespace": ns, "annotations": pinned}, "status": {"phase": "Running"},
+             "spec": {"containers": [{"resources": {"requests": {"cpu": "4"}}}]}} for ns in ("ns-a", "ns-b")]
+    _cluster(monkeypatch, {"w1": {0: 20, 1: 12}}, placed=[("ns-a", "model")], pods=pods)
+    assert operator_policy.free_per_numa("w1") == {0: 16, 1: 8}
+
+
+def test_no_node_takes_the_span_is_zero_not_unknown(monkeypatch, capsys):
+    _cluster(monkeypatch, {}, nodes=[_node("w1", max_span="1")])
+    assert operator_policy.auto_cpu(2) == 0
+    assert "no Ready node the operator pins takes a span-2 balloon" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        _auto(monkeypatch, 2)  # refused, not the default x tp fallback
+
+
+@pytest.mark.parametrize("cpu, want", [("8", "8"), ("7500m", "8"), ("7.5", "8")])
+def test_cpu_is_rounded_up_to_whole_cores(cpu, want, capsys):
+    m = Model(name="m", namespace="n", cpu=cpu)
+    _, rendered = policy.CpuPinningOperator().annotations(m, 1)
+    assert rendered == want
+    assert ("rounded up" in capsys.readouterr().err) == (cpu != want)
+
+
+@pytest.mark.parametrize("env, requested, want", [
+    ({"MM_NRI_ENABLED": "false"}, "", False),                                        # the legacy opt-out wins
+    ({"MM_NRI_ENABLED": "false", "MM_CPU_POLICY": "cpu-pinning-operator"}, "", True),  # an explicit policy still wins
+    ({"MM_NRI_ENABLED": "false"}, "cpu-pinning-operator", True),
+    ({}, "", True),                                                                  # detected
+])
+def test_gpu_pinning_honours_the_nri_opt_out(monkeypatch, env, requested, want):
+    for k in ("MM_NRI_ENABLED", "MM_CPU_POLICY"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(k8s, "succeeds", lambda *a: True)  # the cluster runs the operator
+    assert policy.operator_pins_gpu(requested) is want

@@ -336,6 +336,38 @@
 # Checked for every pod in the namespace, whoever creates it (Job, kubectl,
 # cluster-admin). The code volume, its file mapping and the environment must be
 # the template's, so the image cannot be pointed at other code or endpoints.
+# cpu: auto under cpu-pinning-operator reads the operator's per-CPU metric from the
+# platform Prometheus through the API server's service proxy (MM_PROMETHEUS_SERVICE).
+# Only that one proxy path, in the observability namespace, when it exists.
+- name: "llm_services | ui deploy | Look for the observability namespace"
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Namespace
+    name: "{{ observability_namespace | default('monitoring') }}"
+  register: _llm_mm_obs_ns
+
+- name: "llm_services | ui deploy | RBAC to query Prometheus"
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ item }}"
+  loop:
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata: {name: model-manager-prometheus, namespace: "{{ observability_namespace | default('monitoring') }}"}
+      rules:
+        - apiGroups: [""]
+          resources: [services/proxy]
+          resourceNames: ["http:kube-prometheus-stack-prometheus:9090"]
+          verbs: [get]
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata: {name: model-manager-prometheus, namespace: "{{ observability_namespace | default('monitoring') }}"}
+      roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: model-manager-prometheus}
+      subjects: [{kind: ServiceAccount, name: "{{ __llm_mm_sa }}", namespace: "{{ llm_services_mm_namespace }}"}]
+  loop_control:
+    label: "{{ item.kind }}/{{ item.metadata.name }}"
+  when: _llm_mm_obs_ns.resources | length > 0
+
 - name: "llm_services | ui deploy | Admission policy"
   vars:
     _items_sig: "{{ __llm_mm_files | map(attribute='key') | zip(__llm_mm_files | map(attribute='path')) | map('join', ':') | list }}"

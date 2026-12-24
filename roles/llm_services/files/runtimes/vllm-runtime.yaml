@@ -23,9 +23,6 @@ spec:
         - "{{.Name}}"
         - --port
         - "8080"
-        # Emit per-request spans (prefill, decode, scheduling phases)
-        - --collect-detailed-traces
-        - all
       env:
         - name: HF_TOKEN
           valueFrom:
@@ -33,21 +30,6 @@ spec:
               name: hf-token
               key: HF_TOKEN
               optional: true
-        # ── OpenTelemetry (industry standard env vars — OTel spec) ──────────
-        # Any OTel-instrumented app reads these automatically.
-        # Traces flow: vLLM → OTel Collector → Tempo → Grafana
-        - name: OTEL_EXPORTER_OTLP_ENDPOINT
-          value: "http://opentelemetry-collector.monitoring.svc.cluster.local:4317"
-        - name: OTEL_EXPORTER_OTLP_PROTOCOL
-          value: "grpc"
-        - name: OTEL_TRACES_EXPORTER
-          value: "otlp"
-        # Service name from pod name — Downward API does not support label keys
-        # with slashes so we use metadata.name (pod name includes model name).
-        - name: OTEL_SERVICE_NAME
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.name
       ports:
         - containerPort: 8080
           protocol: TCP

@@ -49,7 +49,7 @@ envoy_ai_gateway_namespace: "envoy-ai-gateway-system"
 
 # --- CPU pinning ---
 # Must match the cluster: changing it needs `./toolkit_manager.sh install kubernetes` again.
-kubernetes_cpu_policy: "nri-balloons"         # nri-balloons | kubelet-static | best-effort
+kubernetes_cpu_policy: "nri-balloons"         # nri-balloons | cpu-pinning-operator | kubelet-static | best-effort
 # nri_reserved_cpu_list: ""                   # nri-balloons: system cpuset, auto-sized if empty
 # nri_deployment_profile: "standard"          # nri-balloons: minimal | standard | observability | full
 # mm_kubelet_threads_per_core: 1              # kubelet-static on an SMT-disabled cluster

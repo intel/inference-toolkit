@@ -332,13 +332,13 @@ def clear_cache() -> None:
     _static.clear()
 
 
-def _node_policy(node: str) -> dict:
-    """The node's BalloonsPolicy (node.<name>, else default); {} when there is none."""
-    if ("policy", node) not in _static:
-        _static[("policy", node)] = next((p for name in (f"node.{node}", "default")
-                                          if (p := _kubectl_json("get", _BALLOONSPOLICY_CRD, name,
-                                                                 "-n", _NRI_BALLOONS_NS))), {})
-    return _static[("policy", node)]
+def _node_policy(node: str, namespace: str = _NRI_BALLOONS_NS) -> dict:
+    """The node's BalloonsPolicy (node.<name>, else default) in `namespace`; {} when there is none."""
+    if ("policy", f"{namespace}/{node}") not in _static:
+        _static[("policy", f"{namespace}/{node}")] = next(
+            (p for name in (f"node.{node}", "default")
+             if (p := _kubectl_json("get", _BALLOONSPOLICY_CRD, name, "-n", namespace))), {})
+    return _static[("policy", f"{namespace}/{node}")]
 
 
 def _reserved_cpuset(node: str) -> set[int]:
@@ -396,11 +396,11 @@ def _per_numa_free(node: str, in_use: int) -> dict[int, int] | None:
     return {n: max(0, f - unreported) for n, f in free.items()}
 
 
-def _tp_numa_sets(node: str, balloon: str) -> list[tuple[int, ...]] | None:
+def _tp_numa_sets(node: str, balloon: str, namespace: str = _NRI_BALLOONS_NS) -> list[tuple[int, ...]] | None:
     """The NUMA node sets a `balloon` can take, from the node's BalloonsPolicy: a type with components takes one of
     them (componentCreation: balance-balloons) or all of them (otherwise); a leaf type is the NUMA node it is
     close to (preferCloseToDevices: .../node/nodeN). None when the policy does not resolve that far."""
-    types = {t.get("name"): t for t in (_node_policy(node).get("spec") or {}).get("balloonTypes") or []}
+    types = {t.get("name"): t for t in (_node_policy(node, namespace).get("spec") or {}).get("balloonTypes") or []}
 
     def sets(name: str, depth: int = 0) -> list[tuple[int, ...]] | None:
         t = types.get(name)

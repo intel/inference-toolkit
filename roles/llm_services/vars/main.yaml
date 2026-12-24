@@ -17,7 +17,7 @@ __llm_mm_env_common:
   MM_HTTPS_PROXY: "{{ https_proxy | default(lookup('env', 'https_proxy')) | default('') }}"
   MM_NO_PROXY: "{{ no_proxy | default(lookup('env', 'no_proxy')) | default('') }}"
   # CPU pinning: the cluster-wide kubernetes_cpu_policy (nri-balloons |
-  # kubelet-static | best-effort), so models match what kubelet/NRI runs.
+  # cpu-pinning-operator | kubelet-static | best-effort), so models match what kubelet/NRI runs.
   MM_CPU_POLICY: "{{ kubernetes_cpu_policy | default('nri-balloons') }}"
   # Legacy flag for older model-manager builds; MM_CPU_POLICY wins.
   MM_NRI_ENABLED: "{{ 'true' if kubernetes_cpu_policy | default('nri-balloons') == 'nri-balloons' else 'false' }}"
@@ -32,6 +32,8 @@ __llm_mm_env_common:
   MM_LITELLM_KSERVE_URL: "{{ _llm_ai_gateway_url }}"
   MM_PLATFORM: "{{ cluster_distribution | default('kubernetes') }}"
   MM_PROMETHEUS_URL: "http://kube-prometheus-stack-prometheus.{{ observability_namespace | default('monitoring') }}.svc.cluster.local:9090"
+  # cpu-pinning-operator `cpu: auto`: the same Prometheus, through the API server's service proxy.
+  MM_PROMETHEUS_SERVICE: "{{ observability_namespace | default('monitoring') }}/kube-prometheus-stack-prometheus:9090"
   MM_EG_GATEWAY_NAME: "{{ gateway_name | default('eg-gateway') }}"
   MM_EG_GATEWAY_NS: "{{ gateway_namespace | default('envoy-gateway-system') }}"
   # API host and path in the endpoint hints model-manager prints; path mode

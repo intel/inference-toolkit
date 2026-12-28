@@ -78,6 +78,19 @@ def test_chat_template_is_passed_and_mounted(monkeypatch):
     assert {"name": "chat-template", "mountPath": "/etc/chat-template", "readOnly": True} in c["volumeMounts"]
 
 
+def test_the_reranker_serves_without_epp(monkeypatch):
+    m, _ = _manifest(monkeypatch, "bge-reranker-v2-m3-xpu")
+    assert m.routing == "direct"
+
+
+def test_the_default_llm_and_reranker_fit_on_one_card(monkeypatch):
+    def share(name):
+        _, doc = _manifest(monkeypatch, name)
+        args = doc["spec"]["template"]["containers"][0]["args"]
+        return float(args[args.index("--gpu-memory-utilization") + 1])
+    assert share("qwen3-32b-xpu") + share("bge-reranker-v2-m3-xpu") < 1
+
+
 def test_waits_up_to_the_runtimes_default(monkeypatch):
     m, _ = _manifest(monkeypatch)
     assert config.text(config.pick(m.rt, "wait_timeout")) == "3600"

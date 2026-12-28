@@ -348,6 +348,42 @@ models:
     args: [ --dtype, auto, --disable-sliding-window, --max-model-len, "9216", --max-num-batched-tokens, "9216" ]
     autodeploy: false
 
+  # RAG on Intel GPUs: the LLM and the reranker share one card (docs/configuration/runtimes.md), so their
+  # --gpu-memory-utilization adds up to less than 1. The image is a public preview: replace it with the official
+  # intel/vllm release once that is published.
+
+  - name: qwen3-32b-xpu
+    model_id: Qwen/Qwen3-32B
+    category: llm
+    runtime: vllm-xpu
+    image: "docker.io/intel/vllm:0.35.0-torch2.16.0-omix0.6.0-ubuntu24.04-downstream_preview-20261219"
+    gpus: 1
+    cpu: 4
+    memory: 96Gi
+    args: [ --dtype, bfloat16, --gpu-memory-utilization, "0.85", --max-num-seqs, "32", --max-num-batched-tokens, "2048",
+            --enable-prefix-caching, --no-enforce-eager, --default-chat-template-kwargs.enable_thinking, "false" ]
+    autodeploy: false
+
+  - name: qwen3-14b-awq-xpu
+    model_id: Qwen/Qwen3-14B-AWQ
+    category: llm
+    runtime: vllm-xpu
+    image: "docker.io/intel/vllm:0.35.0-torch2.16.0-omix0.6.0-ubuntu24.04-downstream_preview-20261219"
+    gpus: 1
+    cpu: 4
+    memory: 64Gi
+    args: [ --dtype, bfloat16, --gpu-memory-utilization, "0.75", --max-num-seqs, "64", --max-num-batched-tokens, "2048",
+            --enable-prefix-caching, --no-enforce-eager, --default-chat-template-kwargs.enable_thinking, "false" ]
+    autodeploy: false
+
+  - name: bge-reranker-v2-m3-xpu
+    model_id: BAAI/bge-reranker-v2-m3
+    category: rerank
+    runtime: vllm-xpu
+    image: "docker.io/intel/vllm:0.35.0-torch2.16.0-omix0.6.0-ubuntu24.04-downstream_preview-20261219"
+    gpus: 1
+    autodeploy: false
+
 runtimes:
 
   # Intel® Inference Microservices launcher (python -m inference_runtime.cli serve); plumbing in runtimes/intel-inference-microservices.
@@ -457,6 +493,9 @@ runtimes:
         args: [ --dtype, float16, --block-size, "64", --gpu-memory-utilization, "0.9", --max-model-len, "32768",
                 --enforce-eager, --no-enable-prefix-caching ]
         defaults: { cpu: 8, memory: "64Gi", gpus: 1 }
+      rerank:
+        args: [ --dtype, float16, --gpu-memory-utilization, "0.05" ]
+        defaults: { cpu: 3, memory: "32Gi", gpus: 1 }
 
   # OpenVINO Model Server; plumbing in runtimes/openvino.
   openvino:

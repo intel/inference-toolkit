@@ -224,6 +224,16 @@ A model sets `gpus` (per pod; also the default `--tensor-parallel-size`):
 - **Single-GPU catalog models.** The shipped models use one GPU. Tensor parallelism (`gpus` > 1)
   needs oneCCL's `pidfd_getfd`, which the default seccomp profile may block on the Intel® Arc™ Pro B70.
 
+#### Share a GPU between the LLM and the reranker
+
+`qwen3-32b-xpu` (`--gpu-memory-utilization 0.85`) and `bge-reranker-v2-m3-xpu` (`0.05`) fit on one card with enough
+memory. The device plugin must allow it: `intel_gpu_plugin_shared_dev_num: 2` and
+`intel_gpu_plugin_allocation_policy: packed` in the platform's `global_config.yaml`. The utilizations of the models on
+a card must add up to less than 1. Sharing isolates neither memory nor faults.
+
+These models run a public preview image (`intel/vllm:0.35.0-…-downstream_preview-20261219`), to be replaced by the
+official `intel/vllm` release once that is published.
+
 ## OpenVINO (OVMS)
 
 A **flat** runtime — there is no version axis. `server_version` does not apply, and
